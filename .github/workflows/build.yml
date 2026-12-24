@@ -1,0 +1,57 @@
+name: Build and release APK
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Unpack zip
+        run: |
+          for z in *.zip; do
+            [ -f "$z" ] || continue
+            TMP=$(mktemp -d)
+            unzip -q "$z" -d "$TMP"
+            FILE=$(find "$TMP" -name settings.gradle.kts | head -1)
+            [ -n "$FILE" ] || continue
+            SRC=$(dirname "$FILE")
+            rm -rf "$SRC/.github" app
+            cp -a "$SRC"/. .
+            rm "$z"
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Unpack project"
+            git push
+          fi
+      - name: Next version
+        run: |
+          git fetch --tags --force
+          LAST=$(git tag -l 'v1.*' | sed 's/^v1\.//' | grep -E '^[0-9]+$' | sort -n | tail -1)
+          if [ -z "$LAST" ]; then NEXT=0; else NEXT=$((LAST+1)); fi
+          echo "VERSION_MINOR=$NEXT" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - run: gradle assembleDebug --no-daemon
+      - run: cp app/build/outputs/apk/debug/app-debug.apk "QAI-1.$VERSION_MINOR.apk"
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: QAI-*.apk }
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v1.$VERSION_MINOR" QAI-*.apk --target "$(git rev-parse HEAD)" --title "QAI 1.$VERSION_MINOR" --generate-notes
