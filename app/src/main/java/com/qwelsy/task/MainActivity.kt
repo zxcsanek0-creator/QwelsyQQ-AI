@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
+import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -37,7 +38,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -47,14 +48,15 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import java.io.File
 import kotlin.concurrent.thread
 import kotlinx.coroutines.*
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val THEMES = listOf("Фиолетовая" to Color(0xFF8B5CF6), "Синяя" to Color(0xFF3B82F6), "Розовая" to Color(0xFFDB2777))
-private val GLASS = Color(0x1AFFFFFF)
-private val EDGE = BorderStroke(1.dp, Brush.linearGradient(listOf(Color(0x66FFFFFF), Color(0x14FFFFFF))))
-private val THINK = listOf("минимум", "низкое", "среднее", "высокое")
-private val LENGTH = listOf("кратко", "обычно", "подробно")
+val THEMES = listOf("Фиолетовая" to Color(0xFF8B5CF6), "Синяя" to Color(0xFF3B82F6), "Розовая" to Color(0xFFDB2777))
+val GLASS = Color(0x1AFFFFFF)
+val EDGE = BorderStroke(1.dp, Brush.linearGradient(listOf(Color(0x66FFFFFF), Color(0x14FFFFFF))))
+val THINK = listOf("минимум", "низкое", "среднее", "высокое")
+val LENGTH = listOf("кратко", "обычно", "подробно")
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,7 +66,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun load(f: File): List<Msg> = runCatching {
+fun load(f: File): List<Msg> = runCatching {
     val a = JSONArray(f.readText())
     List(a.length()) { i ->
         val o = a.getJSONObject(i); val p = o.getJSONArray("i")
@@ -72,7 +74,7 @@ private fun load(f: File): List<Msg> = runCatching {
     }
 }.getOrDefault(emptyList())
 
-private fun chats(dir: File) = dir.listFiles().orEmpty().sortedByDescending { it.lastModified() }
+fun chats(dir: File) = dir.listFiles().orEmpty().sortedByDescending { it.lastModified() }
 
 private fun save(f: File, list: List<Msg>) = f.writeText(JSONArray(list.map {
     JSONObject().put("m", it.me).put("t", it.text).put("i", JSONArray(it.images))
@@ -97,22 +99,19 @@ private fun import(act: Activity, uri: Uri): String? = runCatching {
 @Composable
 fun App(act: Activity) {
     val prefs = remember { act.getSharedPreferences("q", 0) }
-    var theme by remember { mutableStateOf(prefs.getInt("theme", 0)) }
-    val accent = THEMES[theme].second
+    val settings = remember { Settings(prefs) }
+    val accent = THEMES[settings.theme].second
     MaterialTheme(darkColorScheme(primary = accent, onPrimary = Color.White, secondaryContainer = accent.copy(.45f), surface = Color(0xFF120B22), onSurface = Color(0xFFF8F5FF))) {
         val dir = remember { File(act.filesDir, "chats").apply { mkdirs() } }
         fun newFile() = File(dir, "${System.currentTimeMillis()}.json")
         var file by remember { mutableStateOf(chats(dir).firstOrNull() ?: newFile()) }
         var messages by remember { mutableStateOf(load(file)) }
         var key by remember { mutableStateOf(Crypto.decrypt(prefs.getString("key", "")!!)) }
-        var model by remember { mutableStateOf(prefs.getString("model2", "gemini-3.5-flash-lite")!!) }
         var models by remember { mutableStateOf(listOf("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest")) }
-        var name by remember { mutableStateOf(prefs.getString("name", "")!!) }
-        var snow by remember { mutableStateOf(prefs.getBoolean("snow", true)) }
-        var think by remember { mutableStateOf(prefs.getInt("think", 2)) }
-        var length by remember { mutableStateOf(prefs.getInt("length", 1)) }
-        var test by remember { mutableStateOf(prefs.getBoolean("test", false)) }
-        var sliders by remember { mutableStateOf(false) }
+        var settingsOpen by remember { mutableStateOf(false) }
+        var sheet by remember { mutableStateOf(false) }
+        var attach by remember { mutableStateOf(false) }
+        var changes by remember { mutableStateOf(0) }
         var input by remember { mutableStateOf("") }
         var photos by remember { mutableStateOf(listOf<String>()) }
         var current by remember { mutableStateOf<Request?>(null) }
@@ -137,7 +136,7 @@ fun App(act: Activity) {
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        Gemini.stream(key, model, history, think, length, test, { Base64.encodeToString(File(it).readBytes(), Base64.NO_WRAP) }, r) {
+                        Gemini.stream(key, settings.model, history, settings.think, settings.length, settings.test, { Base64.encodeToString(File(it).readBytes(), Base64.NO_WRAP) }, r) {
                             if (!r.stopped) live += it
                         }
                     }
@@ -148,7 +147,7 @@ fun App(act: Activity) {
             }
         }
         fun send() {
-            if (key.isBlank()) { error = "Добавьте API-ключ в меню."; scope.launch { drawer.open() }; return }
+            if (key.isBlank()) { error = "Добавьте API-ключ в настройках."; settingsOpen = true; return }
             stop()
             messages = messages + Msg(true, input.trim().ifEmpty { "Реши задание на фото." }, photos)
             save(file, messages); input = ""; photos = emptyList(); request()
@@ -173,81 +172,41 @@ fun App(act: Activity) {
                 .addOnFailureListener { error = "Сканер не открылся: нужны сервисы Google Play." }
         }
 
-        ModalNavigationDrawer(drawerState = drawer, drawerContent = {
+        fun delete(files: List<File>) {
+            if (file in files) stop()
+            files.forEach { f -> load(f).flatMap { it.images }.forEach { File(it).delete() }; f.delete() }
+            if (file in files) { file = newFile(); messages = emptyList(); photos = emptyList(); error = "" }
+            changes++
+        }
+        suspend fun saveKey(draft: String): String = try {
+            val k = draft.trim().ifEmpty { key }
+            models = withContext(Dispatchers.IO) { Gemini.models(k) }
+            key = k; prefs.edit().putString("key", Crypto.encrypt(k)).apply()
+            error = ""
+            "Ключ сохранён. Модель выбирается в поле ввода."
+        } catch (e: Exception) { e.message ?: "Нет соединения." }
+
+        Scaled(FONTS[settings.font].second) {
+        ModalNavigationDrawer(gesturesEnabled = !settingsOpen, drawerState = drawer, drawerContent = {
             ModalDrawerSheet(Modifier.width(310.dp), drawerContainerColor = Color(0xF2120B22)) {
-                var draft by remember { mutableStateOf("") }
-                var status by remember { mutableStateOf("") }
-                var revision by remember { mutableStateOf(0) }
-                LazyColumn(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        Text("QAI", fontSize = 30.sp, fontWeight = FontWeight.Black, color = accent)
-                        Button({ openChat(newFile()) }, Modifier.fillMaxWidth()) { Text("Новый чат") }
-                    }
-                    itemsIndexed(if (drawer.isClosed || revision < 0) emptyList() else chats(dir).toList()) { _, f ->
-                        val title = remember(f, messages.size) { load(f).firstOrNull()?.text?.take(40) ?: "Чат" }
-                        Row(Modifier.clip(RoundedCornerShape(16.dp)).background(if (f == file) accent.copy(.35f) else GLASS).clickable { openChat(f) }.padding(start = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Text(title, Modifier.weight(1f), maxLines = 1)
-                            TextButton({
-                                if (f == file) stop()
-                                load(f).flatMap { it.images }.forEach { File(it).delete() }
-                                f.delete()
-                                if (f == file) { file = newFile(); messages = emptyList() }
-                                revision++
-                                status = "Чат удалён"
-                            }) { Text("✕") }
-                        }
-                    }
-                    item {
-                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                        OutlinedTextField(name, { name = it; prefs.edit().putString("name", it).apply() }, label = { Text("Как вас зовут") }, singleLine = true)
-                        Text("Тема", Modifier.padding(top = 10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            THEMES.forEachIndexed { i, t -> Box(Modifier.size(38.dp).clip(CircleShape).background(t.second)
-                                .border(if (i == theme) 3.dp else 0.dp, if (i == theme) Color.White else Color.Transparent, CircleShape)
-                                .clickable { theme = i; prefs.edit().putInt("theme", i).apply() }) }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Снег", Modifier.weight(1f)); Switch(snow, { snow = it; prefs.edit().putBoolean("snow", it).apply() })
-                        }
-                        OutlinedTextField(draft, { draft = it }, label = { Text(if (key.isEmpty()) "Gemini API-ключ" else "Новый ключ (старый сохранён)") },
-                            singleLine = true, visualTransformation = PasswordVisualTransformation())
-                        Button({
-                            status = "Проверяю…"
-                            scope.launch {
-                                try {
-                                    val k = draft.trim().ifEmpty { key }
-                                    models = withContext(Dispatchers.IO) { Gemini.models(k) }
-                                    key = k; draft = ""; prefs.edit().putString("key", Crypto.encrypt(k)).apply()
-                                    status = "Ключ сохранён, выберите модель ниже"
-                                } catch (e: Exception) { status = e.message ?: "Нет соединения." }
-                            }
-                        }) { Text("Сохранить ключ и обновить модели") }
-                        if (status.isNotEmpty()) Text(status, color = accent)
-                        Text("Модель: $model", Modifier.padding(top = 10.dp))
-                    }
-                    itemsIndexed(models) { _, m ->
-                        fun pick() { model = m; prefs.edit().putString("model2", m).apply() }
-                        Row(Modifier.fillMaxWidth().clickable { pick() }, verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(m == model, { pick() }); Text(m)
-                        }
-                    }
-                }
+                ChatsPanel(dir, file, messages.size + changes * 100_000, !drawer.isClosed, settings.name, accent,
+                    onNew = { openChat(newFile()) }, onOpen = { openChat(it) }, onDelete = { delete(it) },
+                    onSettings = { settingsOpen = true; scope.launch { drawer.close() } })
             }
         }) {
             Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF05030A), lerp(accent, Color.Black, .68f), Color(0xFF07040E))))) {
-                if (snow) Snow()
+                if (settings.snow) Snow()
                 Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton({ scope.launch { drawer.open() } }) { Icon(painterResource(R.drawable.menu), "Меню") }
                         Text("QAI", Modifier.weight(1f).padding(start = 8.dp), fontSize = 24.sp, fontWeight = FontWeight.Black)
-                        Text(model.removePrefix("gemini-"), fontSize = 12.sp, color = Color.LightGray)
+                        IconButton({ openChat(newFile()) }) { Icon(painterResource(R.drawable.plus), "Новый чат") }
                     }
                     AnimatedContent(file, Modifier.weight(1f).fillMaxWidth(), transitionSpec = {
                         (fadeIn(tween(350)) + slideInVertically { it / 8 }) togetherWith fadeOut(tween(150))
                     }, label = "chat") { shown ->
                         if (shown != file) return@AnimatedContent
-                        if (messages.isEmpty() && current == null) Greeting(name, accent)
+                        if (messages.isEmpty() && current == null) Greeting(settings.name, accent)
                         else LazyColumn(Modifier.fillMaxSize(), list, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             itemsIndexed(messages) { _, m -> Bubble(m, accent) }
                             if (current != null) item { if (live.isEmpty()) Dots(accent) else Typing(live, accent) }
@@ -272,9 +231,24 @@ fun App(act: Activity) {
                                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                                     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton({ camera() }) { Icon(painterResource(R.drawable.camera), "Камера") }
-                                IconButton({ gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Icon(painterResource(R.drawable.gallery), "Галерея") }
-                                Spacer(Modifier.weight(1f))
+                                Box {
+                                    IconButton({ attach = true }) { Icon(painterResource(R.drawable.plus), "Добавить фото") }
+                                    DropdownMenu(attach, { attach = false }) {
+                                        DropdownMenuItem({ Text("Камера") }, { attach = false; camera() },
+                                            leadingIcon = { Icon(painterResource(R.drawable.camera), null) })
+                                        DropdownMenuItem({ Text("Галерея") }, { attach = false; gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                            leadingIcon = { Icon(painterResource(R.drawable.gallery), null) })
+                                    }
+                                }
+                                Row(Modifier.weight(1f)) {
+                                    Row(Modifier.weight(1f, fill = false).clip(CircleShape).background(GLASS).clickable { sheet = true }.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Text(settings.model.removePrefix("gemini-"), Modifier.weight(1f, fill = false), fontSize = 14.sp, maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis)
+                                        Text(" " + THINK[settings.think], fontSize = 14.sp, color = Color.LightGray, maxLines = 1)
+                                    }
+                                }
+                                FilterChip(settings.test, { settings.test = !settings.test }, { Text("Тест") }, Modifier.padding(horizontal = 6.dp))
                                 val stopping = current != null && input.isBlank() && photos.isEmpty()
                                 FilledIconButton({ if (stopping) stop() else send() }, enabled = stopping || input.isNotBlank() || photos.isNotEmpty()) {
                                     Icon(painterResource(if (stopping) R.drawable.stop else R.drawable.send), if (stopping) "Стоп" else "Отправить")
@@ -282,19 +256,12 @@ fun App(act: Activity) {
                             }
                         }
                     }
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(sliders, { sliders = !sliders }, { Text("Размышление: ${THINK[think]}") })
-                        FilterChip(sliders, { sliders = !sliders }, { Text("Ответ: ${LENGTH[length]}") })
-                        FilterChip(test, { test = !test; prefs.edit().putBoolean("test", test).apply() }, { Text("Тест") })
-                    }
-                    AnimatedVisibility(sliders) {
-                        Column {
-                            Slider(think.toFloat(), { think = Math.round(it); prefs.edit().putInt("think", think).apply() }, valueRange = 0f..3f, steps = 2)
-                            Slider(length.toFloat(), { length = Math.round(it); prefs.edit().putInt("length", length).apply() }, valueRange = 0f..2f, steps = 1, enabled = !test)
-                        }
-                    }
+                    Spacer(Modifier.height(8.dp))
                 }
             }
+        }
+        if (settingsOpen) SettingsScreen(settings, accent, key.isNotEmpty(), ::saveKey, { delete(chats(dir).toList()) }) { settingsOpen = false }
+        if (sheet) ModelSheet(settings, models) { sheet = false }
         }
     }
 }
@@ -355,11 +322,12 @@ fun Bubble(m: Msg, accent: Color, typing: Boolean = false) {
             shape = RoundedCornerShape(22.dp, 22.dp, if (m.me) 6.dp else 22.dp, if (m.me) 22.dp else 6.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (m.images.isNotEmpty()) Text("Фото: ${m.images.size}", fontSize = 12.sp, color = Color.LightGray)
-                val parts = m.text.split("```")
-                parts.forEachIndexed { i, part ->
-                    if (i % 2 == 1 && "<svg" in part) {
-                        if (i == parts.lastIndex) Text("Рисую…", color = accent) else Drawing(part.substring(part.indexOf("<svg")))
-                    } else if (part.isNotBlank()) SelectionContainer { Text(part.trim()) }
+                parts(m.text, typing).forEach { part ->
+                    when (part) {
+                        is Part.Words -> SelectionContainer { Text(part.text) }
+                        is Part.Picture -> Drawing(part.svg)
+                        Part.Pending -> Text("Рисую…", color = accent)
+                    }
                 }
                 if (!m.me && !typing) Row(Modifier.clickable { clip.setText(AnnotatedString(m.text)); copied = true },
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -373,9 +341,17 @@ fun Bubble(m: Msg, accent: Color, typing: Boolean = false) {
 
 @Composable
 fun Drawing(svg: String) {
-    val box = Regex("viewBox=[\"']\\s*[\\d.-]+[ ,]+[\\d.-]+[ ,]+([\\d.]+)[ ,]+([\\d.]+)").find(svg)
-    val ratio = box?.let { it.groupValues[1].toFloat() / it.groupValues[2].toFloat() }?.coerceIn(.4f, 3f) ?: 1f
-    AndroidView({ c -> WebView(c).apply { settings.javaScriptEnabled = false; settings.blockNetworkLoads = true } },
-        Modifier.fillMaxWidth().aspectRatio(ratio),
-        update = { it.loadDataWithBaseURL(null, "<style>body{margin:0;background:#fff}svg{width:100%;height:100%}</style>$svg", "text/html", "utf-8", null) })
+    val (code, ratio) = remember(svg) { prepare(svg) }
+    AndroidView({ c -> WebView(c).apply {
+        // без явного размера WebView внутри списка может остаться пустым
+        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        settings.javaScriptEnabled = false; settings.blockNetworkLoads = true
+    } }, Modifier.fillMaxWidth().aspectRatio(ratio), update = {
+        if (it.tag != code) {
+            it.tag = code
+            it.loadDataWithBaseURL(null, "<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">" +
+                "<style>html,body{margin:0;height:100%;background:#fff}svg{display:block;width:100%!important;height:100%!important}</style>$code",
+                "text/html", "utf-8", null)
+        }
+    })
 }
