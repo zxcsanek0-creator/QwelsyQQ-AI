@@ -20,6 +20,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.animation.*
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -91,8 +96,9 @@ fun ChatsPanel(dir: File, current: File, changes: Int, visible: Boolean, name: S
                     }
                 }
                 item(key = chat.file.name) {
+                    val move = Modifier.animateItem()
                     fun toggle() { selected = if (chat.file in selected) selected - chat.file else selected + chat.file }
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    Row(move.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                         .background(if (chat.file == current && !selecting) accent.copy(.3f) else Color.Transparent)
                         .combinedClickable(onClick = { if (selecting) toggle() else onOpen(chat.file) }, onLongClick = { selecting = true; toggle() })
                         .padding(horizontal = 10.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -146,7 +152,7 @@ private fun Toggle(title: String, value: Boolean, onChange: (Boolean) -> Unit) {
 }
 
 @Composable
-fun SettingsScreen(s: Settings, accent: Color, hasKey: Boolean, saveKey: suspend (String) -> String, clearChats: () -> Unit, onClose: () -> Unit) {
+fun SettingsScreen(s: Settings, accent: Color, hasKey: Boolean, saveKey: suspend (String) -> String, clearChats: () -> Unit, pickWallpaper: () -> Unit, onClose: () -> Unit) {
     var page by remember { mutableStateOf("") }
     val context = LocalContext.current
     fun back() { if (page.isEmpty()) onClose() else page = "" }
@@ -159,15 +165,21 @@ fun SettingsScreen(s: Settings, accent: Color, hasKey: Boolean, saveKey: suspend
                 IconButton({ back() }, Modifier.align(Alignment.CenterStart).clip(CircleShape).background(GLASS)) { Ic(R.drawable.back, "Назад") }
                 Text(page.ifEmpty { "Настройки" }, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                when (page) {
+            AnimatedContent(page, Modifier.weight(1f), transitionSpec = {
+                val side = if (targetState.isEmpty()) -1 else 1
+                if (s.motion) (slideInHorizontally(spring(dampingRatio = .8f, stiffness = 400f)) { side * it / 3 } + fadeIn()) togetherWith
+                    (slideOutHorizontally(tween(200)) { -side * it / 3 } + fadeOut(tween(150)))
+                else EnterTransition.None togetherWith ExitTransition.None
+            }, label = "page") { shown ->
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (shown) {
                     "" -> {
                         Group("Профиль") {
                             Line(R.drawable.user, "Настройки аккаунта") { page = "Аккаунт" }
                             Line(R.drawable.data, "Управление данными") { page = "Данные" }
                         }
                         Group("Приложение") {
-                            Line(R.drawable.moon, "Внешний вид", THEMES[s.theme].first) { page = "Внешний вид" }
+                            Line(R.drawable.moon, "Внешний вид", s.themeName) { page = "Внешний вид" }
                             Line(R.drawable.font, "Размер шрифта", FONTS[s.font].first) { page = "Размер шрифта" }
                             Line(R.drawable.star, "Персонализация") { page = "Персонализация" }
                         }
@@ -200,10 +212,7 @@ fun SettingsScreen(s: Settings, accent: Color, hasKey: Boolean, saveKey: suspend
                         }
                         if (done) Text("Все чаты удалены", color = accent)
                     }
-                    "Внешний вид" -> Group {
-                        THEMES.forEachIndexed { i, t -> Line(null, t.first, selected = i == s.theme, arrow = false) { s.theme = i } }
-                        Toggle("Снег", s.snow) { s.snow = it }
-                    }
+                    "Внешний вид" -> Appearance(s, pickWallpaper)
                     "Размер шрифта" -> {
                         Group { FONTS.forEachIndexed { i, f -> Line(null, f.first, selected = i == s.font, arrow = false) { s.font = i } } }
                         Text("Так будет выглядеть текст в чате.", Modifier.padding(16.dp))
@@ -213,6 +222,8 @@ fun SettingsScreen(s: Settings, accent: Color, hasKey: Boolean, saveKey: suspend
                             LENGTH.forEachIndexed { i, l -> Line(null, l.replaceFirstChar { it.uppercase() }, selected = i == s.length, arrow = false) { s.length = i } }
                         }
                         Group { Toggle("Режим теста: только вариант ответа", s.test) { s.test = it } }
+                        OutlinedTextField(s.wishes, { s.wishes = it.take(500) }, Modifier.fillMaxWidth(), label = { Text("Как вам отвечать") },
+                            placeholder = { Text("Например: проще, с примерами, на «ты»") }, minLines = 3)
                     }
                     "Обновления" -> Text("Эта сборка сделана не на GitHub, поэтому проверить обновления из приложения нельзя.", color = GRAY)
                     "Помощь" -> Text("1. Добавьте API-ключ Gemini в настройках аккаунта.\n\n2. Напишите вопрос или приложите фото кнопкой «+».\n\n" +
@@ -221,8 +232,55 @@ fun SettingsScreen(s: Settings, accent: Color, hasKey: Boolean, saveKey: suspend
                 }
                 Spacer(Modifier.height(16.dp))
             }
+            }
         }
     }
+}
+
+@Composable
+private fun Chips(options: List<String>, selected: Int, onPick: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEachIndexed { i, o -> FilterChip(i == selected, { onPick(i) }, { Text(o) }) }
+    }
+}
+
+@Composable
+private fun Appearance(s: Settings, pickWallpaper: () -> Unit) {
+    val accent by animateColorAsState(s.accent, label = "accent")
+    // предпросмотр: видно результат, не выходя из настроек
+    Box(Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(24.dp))) {
+        Backdrop(s)
+        Column(Modifier.fillMaxSize().padding(12.dp), Arrangement.spacedBy(10.dp, Alignment.CenterVertically)) {
+            listOf(true to "Привет!", false to "Привет! Чем помочь?").forEach { (me, text) ->
+                Box(Modifier.fillMaxWidth(), if (me) Alignment.CenterEnd else Alignment.CenterStart) {
+                    Surface(color = bubbleColor(accent, me), contentColor = Color.White, shape = bubbleShape(s.corner, me)) {
+                        Text(text, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                    }
+                }
+            }
+        }
+    }
+    Group("Цвет") {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            (THEMES.map { it.second } + Color.hsv(s.hue, .65f, .95f)).forEachIndexed { i, color ->
+                val size by animateFloatAsState(if (i == s.theme) 1f else .8f, spring(dampingRatio = .4f), label = "color")
+                Box(Modifier.size(40.dp).scale(size).clip(CircleShape).background(color).clickable { s.theme = i }, Alignment.Center) {
+                    if (i == s.theme) Ic(R.drawable.check, "Выбран", 18) else if (i == THEMES.size) Ic(R.drawable.plus, "Свой цвет", 18)
+                }
+            }
+        }
+        if (s.theme == THEMES.size) Slider(s.hue, { s.hue = it }, Modifier.padding(horizontal = 16.dp), valueRange = 0f..360f)
+    }
+    Group("Фон") {
+        Chips(BACKGROUNDS, s.background) { if (it == 3 && s.wallpaper.isEmpty()) pickWallpaper() else s.background = it }
+        if (s.background == 3) Line(null, "Выбрать другое фото") { pickWallpaper() }
+    }
+    Group("Частицы") { Chips(PARTICLES, s.particles) { s.particles = it } }
+    Group("Скругление сообщений") {
+        Slider(s.corner, { s.corner = it }, Modifier.padding(horizontal = 16.dp), valueRange = 8f..32f)
+    }
+    Group { Toggle("Анимации", s.motion) { s.motion = it } }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
