@@ -6,7 +6,6 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
-import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -38,32 +37,22 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
-import androidx.compose.animation.core.Animatable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
 import java.io.File
-import kotlin.math.cos
-import kotlin.math.sin
 import kotlin.concurrent.thread
 import kotlinx.coroutines.*
-import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-val THEMES = listOf("Фиолетовая" to Color(0xFF8B5CF6), "Синяя" to Color(0xFF3B82F6), "Розовая" to Color(0xFFDB2777),
-    "Красная" to Color(0xFFE5484D), "Оранжевая" to Color(0xFFE8751A), "Зелёная" to Color(0xFF1FA463), "Бирюзовая" to Color(0xFF0E9AA7))
-val GLASS = Color(0x1AFFFFFF)
-val EDGE = BorderStroke(1.dp, Brush.linearGradient(listOf(Color(0x66FFFFFF), Color(0x14FFFFFF))))
+val THEMES = listOf("Фиолетовая" to Color(0xFF8B5CF6), "Синяя" to Color(0xFF3B82F6), "Розовая" to Color(0xFFDB2777))
+private val GLASS = Color(0x1AFFFFFF)
+private val EDGE = BorderStroke(1.dp, Brush.linearGradient(listOf(Color(0x66FFFFFF), Color(0x14FFFFFF))))
 val THINK = listOf("минимум", "низкое", "среднее", "высокое")
 val LENGTH = listOf("кратко", "обычно", "подробно")
 
@@ -75,7 +64,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-fun load(f: File): List<Msg> = runCatching {
+private fun load(f: File): List<Msg> = runCatching {
     val a = JSONArray(f.readText())
     List(a.length()) { i ->
         val o = a.getJSONObject(i); val p = o.getJSONArray("i")
@@ -83,14 +72,14 @@ fun load(f: File): List<Msg> = runCatching {
     }
 }.getOrDefault(emptyList())
 
-fun chats(dir: File) = dir.listFiles().orEmpty().sortedByDescending { it.lastModified() }
+private fun chats(dir: File) = dir.listFiles().orEmpty().sortedByDescending { it.lastModified() }
 
 private fun save(f: File, list: List<Msg>) = f.writeText(JSONArray(list.map {
     JSONObject().put("m", it.me).put("t", it.text).put("i", JSONArray(it.images))
 }).toString())
 
 /** Копирует фото в память приложения, уменьшая большие. */
-fun importPhoto(act: Activity, uri: Uri): String? = runCatching {
+private fun import(act: Activity, uri: Uri): String? = runCatching {
     val bytes = act.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
     val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
@@ -108,19 +97,28 @@ fun importPhoto(act: Activity, uri: Uri): String? = runCatching {
 @Composable
 fun App(act: Activity) {
     val prefs = remember { act.getSharedPreferences("q", 0) }
-    val settings = remember { Settings(prefs) }
-    val accent = settings.accent
+    var theme by remember { mutableStateOf(prefs.getInt("theme", 0)) }
+    val accent = THEMES[theme].second
     MaterialTheme(darkColorScheme(primary = accent, onPrimary = Color.White, secondaryContainer = accent.copy(.45f), surface = Color(0xFF120B22), onSurface = Color(0xFFF8F5FF))) {
         val dir = remember { File(act.filesDir, "chats").apply { mkdirs() } }
         fun newFile() = File(dir, "${System.currentTimeMillis()}.json")
         var file by remember { mutableStateOf(chats(dir).firstOrNull() ?: newFile()) }
         var messages by remember { mutableStateOf(load(file)) }
         var key by remember { mutableStateOf(Crypto.decrypt(prefs.getString("key", "")!!)) }
+        var model by remember { mutableStateOf(prefs.getString("model2", "gemini-3.5-flash-lite")!!) }
         var models by remember { mutableStateOf(listOf("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest")) }
-        var settingsOpen by remember { mutableStateOf(false) }
+        var name by remember { mutableStateOf(prefs.getString("name", "")!!) }
+        var snow by remember { mutableStateOf(prefs.getBoolean("snow", true)) }
+        var think by remember { mutableStateOf(prefs.getInt("think", 2)) }
+        var length by remember { mutableStateOf(prefs.getInt("length", 1)) }
+        var test by remember { mutableStateOf(prefs.getBoolean("test", false)) }
         var sheet by remember { mutableStateOf(false) }
-        var attach by remember { mutableStateOf(false) }
-        var changes by remember { mutableStateOf(0) }
+        var settings by remember { mutableStateOf(false) }
+        var scale by remember { mutableStateOf(prefs.getFloat("scale", .88f)) }
+        var status by remember { mutableStateOf("") }
+        var query by remember { mutableStateOf("") }
+        var revision by remember { mutableStateOf(0) }
+        val density = androidx.compose.ui.platform.LocalDensity.current
         var input by remember { mutableStateOf("") }
         var photos by remember { mutableStateOf(listOf<String>()) }
         var current by remember { mutableStateOf<Request?>(null) }
@@ -130,6 +128,7 @@ fun App(act: Activity) {
         val drawer = rememberDrawerState(DrawerValue.Closed)
         val list = rememberLazyListState()
         BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
+        BackHandler(settings) { settings = false }
 
         fun stop() {
             val r = current ?: return
@@ -145,7 +144,7 @@ fun App(act: Activity) {
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        Gemini.stream(key, settings.model, history, settings.think, settings.length, settings.test, settings.wishes, { Base64.encodeToString(File(it).readBytes(), Base64.NO_WRAP) }, r) {
+                        Gemini.stream(key, model, history, think, length, test, { Base64.encodeToString(File(it).readBytes(), Base64.NO_WRAP) }, r) {
                             if (!r.stopped) live += it
                         }
                     }
@@ -156,7 +155,7 @@ fun App(act: Activity) {
             }
         }
         fun send() {
-            if (key.isBlank()) { error = "Добавьте API-ключ в настройках."; settingsOpen = true; return }
+            if (key.isBlank()) { error = "Добавьте API-ключ в настройках."; settings = true; return }
             stop()
             messages = messages + Msg(true, input.trim().ifEmpty { "Реши задание на фото." }, photos)
             save(file, messages); input = ""; photos = emptyList(); request()
@@ -166,7 +165,7 @@ fun App(act: Activity) {
             scope.launch { drawer.close() }
         }
         fun add(uris: List<Uri>) {
-            scope.launch { photos = (photos + withContext(Dispatchers.IO) { uris.mapNotNull { importPhoto(act, it) } }).take(10) }
+            scope.launch { photos = (photos + withContext(Dispatchers.IO) { uris.mapNotNull { import(act, it) } }).take(10) }
         }
         val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { add(it) }
         val scan = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
@@ -181,63 +180,68 @@ fun App(act: Activity) {
                 .addOnFailureListener { error = "Сканер не открылся: нужны сервисы Google Play." }
         }
 
-        fun delete(files: List<File>) {
-            if (file in files) stop()
-            files.forEach { f -> load(f).flatMap { it.images }.forEach { File(it).delete() }; f.delete() }
-            if (file in files) { file = newFile(); messages = emptyList(); photos = emptyList(); error = "" }
-            changes++
-        }
-        suspend fun saveKey(draft: String): String = try {
-            val k = draft.trim().ifEmpty { key }
-            models = withContext(Dispatchers.IO) { Gemini.models(k) }
-            key = k; prefs.edit().putString("key", Crypto.encrypt(k)).apply()
-            error = ""
-            "Ключ сохранён. Модель выбирается в поле ввода."
-        } catch (e: Exception) { e.message ?: "Нет соединения." }
-
-        val wallpaper = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            if (uri != null) scope.launch {
-                val path = withContext(Dispatchers.IO) { importPhoto(act, uri) } ?: return@launch
-                if (settings.wallpaper.isNotEmpty()) File(settings.wallpaper).delete()
-                settings.wallpaper = path; settings.background = 3
-            }
-        }
-        val seen = remember(file) { intArrayOf(messages.size) } // анимируем только новые сообщения
-
-        // без этого текст вне карточек рисуется чёрным
-        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-        Scaled(FONTS[settings.font].second) {
-        ModalNavigationDrawer(gesturesEnabled = !settingsOpen, drawerState = drawer, drawerContent = {
-            ModalDrawerSheet(Modifier.width(310.dp), drawerContainerColor = Color(0xFF120B22), drawerContentColor = Color.White) {
-                ChatsPanel(dir, file, messages.size + changes * 100_000, !drawer.isClosed, settings.name, accent,
-                    onNew = { openChat(newFile()) }, onOpen = { openChat(it) }, onDelete = { delete(it) },
-                    onSettings = { settingsOpen = true; scope.launch { drawer.close() } })
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, density.fontScale * scale)) {
+        ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !settings, drawerContent = {
+            ModalDrawerSheet(Modifier.width(320.dp), drawerContainerColor = Color(0xFF0C0715)) {
+                Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                    TextField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, shape = CircleShape,
+                        placeholder = { Text("Поиск в чатах") }, leadingIcon = { Icon(painterResource(R.drawable.search), null) },
+                        colors = TextFieldDefaults.colors(focusedContainerColor = CARD, unfocusedContainerColor = CARD, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+                    TextButton({ openChat(newFile()) }) { Text("+ Новый чат") }
+                    // заголовок, первое сообщение и давность каждого чата
+                    val found = if (drawer.isClosed || revision < 0) emptyList() else remember(query, revision, messages.size, drawer.targetValue) {
+                        val today = java.time.LocalDate.now()
+                        chats(dir).mapNotNull { f ->
+                            val chat = load(f)
+                            if (chat.isEmpty() || (query.isNotBlank() && chat.none { it.text.contains(query, true) })) return@mapNotNull null
+                            val day = java.time.Instant.ofEpochMilli(f.lastModified()).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                            val age = java.time.temporal.ChronoUnit.DAYS.between(day, today)
+                            Triple(f, chat.first().text.take(40), if (age <= 0) "Сегодня" else if (age == 1L) "Вчера" else if (age <= 30) "30 дней" else "Раньше")
+                        }
+                    }
+                    LazyColumn(Modifier.weight(1f)) {
+                        itemsIndexed(found) { i, (f, title, group) ->
+                            if (i == 0 || found[i - 1].third != group) Text(group, Modifier.padding(top = 14.dp, bottom = 4.dp), color = Color.Gray, fontSize = 13.sp)
+                            Row(Modifier.clip(RoundedCornerShape(14.dp)).background(if (f == file) accent.copy(.3f) else Color.Transparent).clickable { openChat(f) }.padding(start = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text(title, Modifier.weight(1f), maxLines = 1)
+                                TextButton({
+                                    if (f == file) stop()
+                                    load(f).flatMap { it.images }.forEach { File(it).delete() }
+                                    f.delete()
+                                    if (f == file) { file = newFile(); messages = emptyList() }
+                                    revision++
+                                }) { Text("✕", color = Color.Gray) }
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().clickable { settings = true; scope.launch { drawer.close() } }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(40.dp).clip(CircleShape).background(accent), Alignment.Center) { Text(name.take(1).uppercase().ifEmpty { "Q" }) }
+                        Text(name.ifBlank { "Профиль" }, Modifier.weight(1f).padding(start = 12.dp))
+                        Icon(painterResource(R.drawable.dots), "Настройки")
+                    }
+                }
             }
         }) {
-            Box(Modifier.fillMaxSize()) {
-                Backdrop(settings)
+            Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF05030A), lerp(accent, Color.Black, .68f), Color(0xFF07040E))))) {
+                if (snow) Snow()
                 Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton({ scope.launch { drawer.open() } }) { Icon(painterResource(R.drawable.menu), "Меню") }
                         Text("QAI", Modifier.weight(1f).padding(start = 8.dp), fontSize = 24.sp, fontWeight = FontWeight.Black)
-                        IconButton({ openChat(newFile()) }) { Icon(painterResource(R.drawable.plus), "Новый чат") }
+                        IconButton({ openChat(newFile()) }) { Text("+", fontSize = 26.sp) }
                     }
                     AnimatedContent(file, Modifier.weight(1f).fillMaxWidth(), transitionSpec = {
-                        if (settings.motion) (fadeIn(tween(300)) + slideInVertically(spring(dampingRatio = .7f, stiffness = 300f)) { it / 6 } +
-                            scaleIn(initialScale = .94f)) togetherWith (fadeOut(tween(150)) + scaleOut(targetScale = .96f))
-                        else EnterTransition.None togetherWith ExitTransition.None
+                        (fadeIn(tween(350)) + slideInVertically { it / 8 }) togetherWith fadeOut(tween(150))
                     }, label = "chat") { shown ->
                         if (shown != file) return@AnimatedContent
-                        if (messages.isEmpty() && current == null) Greeting(settings.name, accent)
+                        if (messages.isEmpty() && current == null) Greeting(name, accent)
                         else LazyColumn(Modifier.fillMaxSize(), list, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             itemsIndexed(messages) { i, m ->
-                                val fresh = remember { settings.motion && m.me && i >= seen[0] }
-                                LaunchedEffect(Unit) { if (i >= seen[0]) seen[0] = i + 1 }
-                                Appear(fresh, m.me) { Bubble(m, accent, settings.corner) }
+                                val last = i == messages.lastIndex && current == null
+                                Bubble(m, accent, last = last, retry = if (last && !m.me) ({ messages = messages.dropLast(1); save(file, messages); request() }) else null)
                             }
-                            if (current != null) item {
-                                Appear(settings.motion, false) { if (live.isEmpty()) Dots(accent) else Typing(live, accent, settings.corner) }
-                            }
+                            if (current != null) item { if (live.isEmpty()) Dots(accent) else Typing(live, accent) }
                         }
                     }
                     LaunchedEffect(messages.size, live.length, file) {
@@ -259,52 +263,48 @@ fun App(act: Activity) {
                                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                                     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box {
-                                    IconButton({ attach = true }) { Icon(painterResource(R.drawable.plus), "Добавить фото") }
-                                    DropdownMenu(attach, { attach = false }) {
-                                        DropdownMenuItem({ Text("Камера") }, { attach = false; camera() },
-                                            leadingIcon = { Icon(painterResource(R.drawable.camera), null) })
-                                        DropdownMenuItem({ Text("Галерея") }, { attach = false; gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                            leadingIcon = { Icon(painterResource(R.drawable.gallery), null) })
-                                    }
-                                }
-                                Row(Modifier.weight(1f)) {
-                                    val press = remember { MutableInteractionSource() }
-                                    Row(Modifier.weight(1f, fill = false).bouncy(press).clip(CircleShape).background(GLASS).clickable(press, LocalIndication.current) { sheet = true }.padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically) {
-                                        Text(settings.model.removePrefix("gemini-"), Modifier.weight(1f, fill = false), fontSize = 14.sp, maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis)
-                                        Text(" " + THINK[settings.think], fontSize = 14.sp, color = Color.LightGray, maxLines = 1)
-                                    }
-                                }
-                                FilterChip(settings.test, { settings.test = !settings.test }, { Text("Тест") }, Modifier.padding(horizontal = 6.dp))
+                                IconButton({ camera() }) { Icon(painterResource(R.drawable.camera), "Камера") }
+                                IconButton({ gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Icon(painterResource(R.drawable.gallery), "Галерея") }
+                                FilterChip(false, { sheet = true }, { Text(pretty(model) + " · " + if (test) "тест" else THINK[think], maxLines = 1) },
+                                    Modifier.weight(1f, false), leadingIcon = { Icon(painterResource(R.drawable.spark), null, Modifier.size(16.dp), accent) })
+                                Spacer(Modifier.weight(.01f))
                                 val stopping = current != null && input.isBlank() && photos.isEmpty()
-                                val ready = stopping || input.isNotBlank() || photos.isNotEmpty()
-                                val sendPress = remember { MutableInteractionSource() }
-                                val grow by animateFloatAsState(if (ready) 1f else .85f, spring(dampingRatio = .4f), label = "send")
-                                FilledIconButton({ if (stopping) stop() else send() }, Modifier.scale(grow).bouncy(sendPress),
-                                    enabled = ready, interactionSource = sendPress) {
-                                    AnimatedContent(stopping, transitionSpec = {
-                                        (scaleIn(spring(dampingRatio = .5f)) + fadeIn()) togetherWith (scaleOut() + fadeOut())
-                                    }, label = "icon") { stop ->
-                                        Icon(painterResource(if (stop) R.drawable.stop else R.drawable.send), if (stop) "Стоп" else "Отправить")
-                                    }
+                                FilledIconButton({ if (stopping) stop() else send() }, enabled = stopping || input.isNotBlank() || photos.isNotEmpty()) {
+                                    Icon(painterResource(if (stopping) R.drawable.stop else R.drawable.send), if (stopping) "Стоп" else "Отправить")
                                 }
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
                 }
             }
         }
-        AnimatedVisibility(settingsOpen,
-            enter = slideInHorizontally(spring(dampingRatio = .85f, stiffness = 400f)) { it } + fadeIn(),
-            exit = slideOutHorizontally(tween(220)) { it } + fadeOut()) {
-            SettingsScreen(settings, accent, key.isNotEmpty(), ::saveKey, { delete(chats(dir).toList()) },
-                { wallpaper.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { settingsOpen = false }
+        AnimatedVisibility(settings, enter = slideInHorizontally { it } + fadeIn(), exit = slideOutHorizontally { it } + fadeOut()) {
+            SettingsScreen(name, theme, snow, scale, model, key.isNotEmpty(),
+                act.packageManager.getPackageInfo(act.packageName, 0).versionName ?: "",
+                { name = it; prefs.edit().putString("name", it).apply() },
+                { theme = it; prefs.edit().putInt("theme", it).apply() },
+                { snow = it; prefs.edit().putBoolean("snow", it).apply() },
+                { scale = it; prefs.edit().putFloat("scale", it).apply() },
+                { draft ->
+                    status = "Проверяю…"
+                    scope.launch {
+                        try {
+                            val k = draft.ifEmpty { key }
+                            models = withContext(Dispatchers.IO) { Gemini.models(k) }
+                            key = k; prefs.edit().putString("key", Crypto.encrypt(k)).apply()
+                            status = "Ключ сохранён"
+                        } catch (e: Exception) { status = e.message ?: "Нет соединения." }
+                    }
+                }, status, { sheet = true },
+                { runCatching { act.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("https://t.me/cujay"))) } },
+                { settings = false })
         }
-        if (sheet) ModelSheet(settings, models) { sheet = false }
-        }
+        if (sheet) ModelSheet(models, model, think, length, test,
+            { model = it; prefs.edit().putString("model2", it).apply() },
+            { think = it; prefs.edit().putInt("think", it).apply() },
+            { length = it; prefs.edit().putInt("length", it).apply() },
+            { test = it; prefs.edit().putBoolean("test", it).apply() },
+            { sheet = false })
         }
     }
 }
@@ -316,82 +316,36 @@ fun Greeting(name: String, accent: Color) {
         Box(Modifier.offset(y = float.dp).size(110.dp).clip(CircleShape).background(Brush.radialGradient(listOf(accent, Color.Transparent))), Alignment.Center) {
             Text("QAI", fontSize = 34.sp, fontWeight = FontWeight.Black, color = Color.White)
         }
-        Text(if (name.isBlank()) "Привет!" else "Привет, $name!", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        Text("Какое задание разберём?", color = Color.LightGray)
+        val hour = java.time.LocalTime.now().hour
+        val hello = if (hour in 5..11) "Доброе утро" else if (hour in 12..17) "Добрый день" else if (hour in 18..22) "Добрый вечер" else "Доброй ночи"
+        Text(if (name.isBlank()) hello else "$hello, $name", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text("Над чем поработаем?", color = Color.LightGray)
     }
 }
 
-/** Фон чата и летающие частицы. */
 @Composable
-fun Backdrop(s: Settings) {
-    val accent = s.accent
-    val t by rememberInfiniteTransition(label = "bg").animateFloat(0f, 1f, infiniteRepeatable(tween(20000, easing = LinearEasing)), label = "t")
-    val photo = remember(s.wallpaper) { if (s.wallpaper.isEmpty()) null else BitmapFactory.decodeFile(s.wallpaper)?.asImageBitmap() }
-    Box(Modifier.fillMaxSize().background(if (s.background == 1) Color.Black else Color(0xFF07040E))) {
-        if (s.background == 3 && photo != null) {
-            Image(photo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(.55f))) // чтобы текст читался
-        }
-        Canvas(Modifier.fillMaxSize()) {
-            val turn = t * 6.2832f
-            if (s.background == 0 || (s.background == 3 && photo == null))
-                drawRect(Brush.linearGradient(listOf(Color(0xFF05030A), lerp(accent, Color.Black, .68f), Color(0xFF07040E))))
-            if (s.background == 2) repeat(3) { i ->
-                val c = Offset(size.width * (.5f + .45f * cos(turn + i * 2.1f)), size.height * (.2f + i * .3f + .12f * sin(turn * 2 + i)))
-                drawCircle(Brush.radialGradient(listOf(accent.copy(.42f - i * .08f), Color.Transparent), c, size.width), size.width, c)
-            }
-            if (s.particles > 0) repeat(40) { i ->
-                val speed = 1 + i % 3
-                val move = (i * .137f + t * speed) % 1f
-                val x = (i * .618f % 1f) * size.width + sin(turn * 3 + i * .63f) * 20f
-                val radius = 3f + i % 4
-                when (s.particles) {
-                    1 -> drawCircle(Color.White.copy(.12f + i % 4 * .08f), radius, Offset(x, move * size.height))
-                    2 -> drawCircle(Color.White.copy(.1f + .5f * (.5f + .5f * sin(turn * (4 + i % 5) + i))), radius * .7f,
-                        Offset((i * .618f % 1f) * size.width, (i * .377f % 1f) * size.height))
-                    else -> drawCircle(accent.copy(.45f), radius * 3, Offset(x, (1 - move) * size.height), style = Stroke(3f))
-                }
-            }
+fun Snow() {
+    val t by rememberInfiniteTransition(label = "snow").animateFloat(0f, 1f, infiniteRepeatable(tween(20000, easing = LinearEasing)), label = "y")
+    Canvas(Modifier.fillMaxSize()) {
+        repeat(40) { i ->
+            val y = (i * .137f + t * (1 + i % 3)) % 1f
+            val sway = kotlin.math.sin((t * 3 + i * .1f) * 6.2832f) * 20f
+            drawCircle(Color.White.copy(.12f + i % 4 * .08f), 3f + i % 4, Offset((i * .618f % 1f) * size.width + sway, y * size.height))
         }
     }
-}
-
-/** Пружинное появление: снизу и со стороны автора. */
-@Composable
-fun Appear(animate: Boolean, me: Boolean, content: @Composable () -> Unit) {
-    val progress = remember { Animatable(if (animate) 0f else 1f) }
-    LaunchedEffect(Unit) { progress.animateTo(1f, spring(dampingRatio = .6f, stiffness = 260f)) }
-    Box(Modifier.graphicsLayer {
-        val p = progress.value
-        alpha = p.coerceIn(0f, 1f)
-        translationY = (1 - p) * 60.dp.toPx()
-        scaleX = .7f + .3f * p; scaleY = scaleX
-        transformOrigin = TransformOrigin(if (me) 1f else 0f, 1f)
-    }) { content() }
-}
-
-/** Кнопка слегка сжимается под пальцем и пружинит обратно. */
-@Composable
-fun Modifier.bouncy(source: MutableInteractionSource): Modifier {
-    val pressed by source.collectIsPressedAsState()
-    val size by animateFloatAsState(if (pressed) .86f else 1f, spring(dampingRatio = .35f, stiffness = 500f), label = "press")
-    return scale(size)
 }
 
 @Composable
 fun Dots(accent: Color) {
-    val t by rememberInfiniteTransition(label = "d").animateFloat(0f, 6.2832f, infiniteRepeatable(tween(1000, easing = LinearEasing)), label = "i")
+    val t by rememberInfiniteTransition(label = "d").animateFloat(0f, 3f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "i")
     Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        repeat(3) { i -> Box(Modifier.graphicsLayer {
-            val wave = maxOf(0f, sin(t - i * .9f))
-            translationY = -wave * 8.dp.toPx(); scaleX = 1f + wave * .3f; scaleY = scaleX
-        }.size(9.dp).clip(CircleShape).background(accent)) }
+        repeat(3) { i -> Box(Modifier.offset(y = if (t.toInt() == i) (-6).dp else 0.dp).size(9.dp).clip(CircleShape).background(accent)) }
     }
 }
 
 /** Плавно «допечатывает» пришедший текст. */
 @Composable
-fun Typing(text: String, accent: Color, corner: Float) {
+fun Typing(text: String, accent: Color) {
     val latest by rememberUpdatedState(text)
     var shown by remember { mutableStateOf(0) }
     LaunchedEffect(Unit) {
@@ -400,39 +354,43 @@ fun Typing(text: String, accent: Color, corner: Float) {
             delay(16)
         }
     }
-    Bubble(Msg(false, text.take(shown)), accent, corner, typing = true)
-}
-
-/** Ответы того же цвета, что и ваши сообщения, но приглушённее. */
-fun bubbleColor(accent: Color, me: Boolean) =
-    if (me) lerp(accent, Color.Black, .25f) else lerp(accent, Color(0xFF1C1630), .68f)
-
-fun bubbleShape(corner: Float, me: Boolean): RoundedCornerShape {
-    val tail = (corner / 3).dp
-    return RoundedCornerShape(corner.dp, corner.dp, if (me) tail else corner.dp, if (me) corner.dp else tail)
+    Bubble(Msg(false, text.take(shown)), accent, typing = true)
 }
 
 @Composable
-fun Bubble(m: Msg, accent: Color, corner: Float, typing: Boolean = false) {
+fun Bubble(m: Msg, accent: Color, typing: Boolean = false, last: Boolean = false, retry: (() -> Unit)? = null) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val clip = LocalClipboardManager.current
     var copied by remember(m.text) { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth(), contentAlignment = if (m.me) Alignment.CenterEnd else Alignment.CenterStart) {
-        Surface(Modifier.widthIn(max = 330.dp), contentColor = Color.White, border = EDGE,
-            color = bubbleColor(accent, m.me),
-            shape = bubbleShape(corner, m.me)) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // как в Gemini: свои сообщения в пузыре, ответы без пузыря на всю ширину
+        Surface(if (m.me) Modifier.widthIn(max = 290.dp) else Modifier.fillMaxWidth(), contentColor = Color.White,
+            color = if (m.me) accent.copy(.28f) else Color.Transparent, shape = RoundedCornerShape(26.dp)) {
+            Column(Modifier.padding(horizontal = if (m.me) 18.dp else 4.dp, vertical = if (m.me) 12.dp else 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (m.images.isNotEmpty()) Text("Фото: ${m.images.size}", fontSize = 12.sp, color = Color.LightGray)
-                parts(m.text, typing).forEach { part ->
-                    when (part) {
-                        is Part.Words -> SelectionContainer { Text(part.text) }
-                        is Part.Picture -> Drawing(part.svg)
-                        Part.Pending -> Text("Рисую…", color = accent)
-                    }
+                val pictures = Regex("<svg[\\s\\S]*?</svg>")
+                fun clean(t: String) = t.replace(Regex("```[a-zA-Z]*"), "").trim()
+                @Composable fun plain(t: String) { if (clean(t).isNotEmpty()) SelectionContainer { Text(clean(t)) } }
+                var from = 0
+                pictures.findAll(m.text).forEach { found ->
+                    plain(m.text.substring(from, found.range.first))
+                    Drawing(found.value)
+                    from = found.range.last + 1
                 }
-                if (!m.me && !typing) Row(Modifier.clickable { clip.setText(AnnotatedString(m.text)); copied = true },
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(painterResource(R.drawable.copy), null, Modifier.size(16.dp), Color.LightGray)
-                    Text(if (copied) "Скопировано" else "Копировать", fontSize = 12.sp, color = Color.LightGray)
+                val rest = m.text.substring(from)
+                val unfinished = rest.indexOf("<svg")
+                if (unfinished >= 0) { plain(rest.take(unfinished)); Text("Рисую…", color = accent) } else plain(rest)
+                if (!m.me && !typing) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Action(if (copied) R.drawable.check else R.drawable.copy, "Копировать") { clip.setText(AnnotatedString(m.text)); copied = true }
+                        if (retry != null) Action(R.drawable.retry, "Ответить заново", retry)
+                        Action(R.drawable.share, "Поделиться") {
+                            val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, m.text)
+                            context.startActivity(android.content.Intent.createChooser(send, null))
+                        }
+                        Speak(m.text)
+                    }
+                    if (last) Text("QAI — это ИИ. Он может ошибаться.", fontSize = 12.sp, color = Color.Gray)
                 }
             }
         }
@@ -440,18 +398,44 @@ fun Bubble(m: Msg, accent: Color, corner: Float, typing: Boolean = false) {
 }
 
 @Composable
+fun Action(icon: Int, label: String, click: () -> Unit) {
+    IconButton(click, Modifier.size(40.dp)) { Icon(painterResource(icon), label, Modifier.size(19.dp), Color.LightGray) }
+}
+
+/** Озвучка ответа голосом телефона; повторное нажатие останавливает. */
+@Composable
+fun Speak(text: String) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var voice by remember { mutableStateOf<android.speech.tts.TextToSpeech?>(null) }
+    DisposableEffect(Unit) { onDispose { voice?.shutdown() } }
+    fun say(v: android.speech.tts.TextToSpeech) {
+        v.language = java.util.Locale(if (text.any { it in "іїєґІЇЄҐ" }) "uk" else "ru")
+        v.speak(text.replace(Regex("<svg[\\s\\S]*?</svg>|```[a-z]*"), "").take(3900), android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "a")
+    }
+    Action(R.drawable.speak, "Озвучить") {
+        val v = voice
+        if (v == null) {
+            var created: android.speech.tts.TextToSpeech? = null
+            created = android.speech.tts.TextToSpeech(context.applicationContext) { if (it == 0) created?.let(::say) }
+            voice = created
+        } else if (v.isSpeaking) v.stop() else say(v)
+    }
+}
+
+@Composable
 fun Drawing(svg: String) {
-    val (code, ratio) = remember(svg) { prepare(svg) }
+    val box = Regex("viewBox=[\"']\\s*[\\d.-]+[ ,]+[\\d.-]+[ ,]+([\\d.]+)[ ,]+([\\d.]+)").find(svg)
+    val ratio = box?.let { it.groupValues[1].toFloat() / it.groupValues[2].toFloat() }?.coerceIn(.4f, 3f) ?: 1f
+    // без viewBox рисунок не растягивается, поэтому добавляем его из width и height
+    val tag = svg.substringBefore('>')
+    fun side(n: String) = Regex("\\s$n=[\"']([\\d.]+)").find(tag)?.groupValues?.get(1)
+    val w = side("width"); val h = side("height")
+    val fixed = if (box == null && w != null && h != null) svg.replaceFirst("<svg", "<svg viewBox='0 0 $w $h'") else svg
+    val real = if (box == null && w != null && h != null) (w.toFloat() / h.toFloat()).coerceIn(.4f, 3f) else ratio
     AndroidView({ c -> WebView(c).apply {
-        // без явного размера WebView внутри списка может остаться пустым
-        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        layoutParams = android.view.ViewGroup.LayoutParams(-1, -1)
         settings.javaScriptEnabled = false; settings.blockNetworkLoads = true
-    } }, Modifier.fillMaxWidth().aspectRatio(ratio), update = {
-        if (it.tag != code) {
-            it.tag = code
-            it.loadDataWithBaseURL(null, "<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">" +
-                "<style>html,body{margin:0;height:100%;background:#fff}svg{display:block;width:100%!important;height:100%!important}</style>$code",
-                "text/html", "utf-8", null)
-        }
-    })
+    } }, Modifier.width(300.dp).aspectRatio(real),
+        update = { if (it.tag != fixed) { it.tag = fixed
+            it.loadDataWithBaseURL(null, "<meta name='viewport' content='width=device-width'><style>html,body{margin:0;height:100%;background:#fff}svg{width:100%;height:100%}</style>$fixed", "text/html", "utf-8", null) } })
 }

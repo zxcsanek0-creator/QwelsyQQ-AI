@@ -14,8 +14,9 @@ object Gemini {
     private const val PROMPT = """Ты помощник по учебным заданиям. Отвечай на языке задания или вопроса. Считай внимательно и перепроверяй.
 Для задач по математике, физике, химии оформляй: Дано:, Найти:, Формула:, Решение: (по шагам с пояснением), Ответ:.
 Для тестов назови верный вариант и объясни почему. Если текст на фото не читается, скажи об этом и не выдумывай.
-Пиши обычным текстом без Markdown и LaTeX. Единственное исключение: рисунки в SVG.
-Если нужно что-то нарисовать (чертёж, схему, график, картинку), вставь прямо в ответ блок ```svg с полным кодом <svg xmlns="http://www.w3.org/2000/svg" viewBox="..."> ... </svg> на белом фоне, без скриптов и внешних ссылок. Не говори, что не умеешь рисовать: приложение само покажет рисунок. Проверь, что все теги закрыты."""
+Пиши обычным текстом без Markdown и LaTeX (кроме SVG-рисунков).
+Ты умеешь рисовать: приложение само покажет твой SVG. Никогда не говори, что не можешь нарисовать.
+Если нужно что-то нарисовать (чертёж, схему, график, картинку), вставь блок ```svg с полным <svg viewBox="..."> на белом фоне, без скриптов и внешних ссылок."""
 
     private fun open(path: String, key: String, body: JSONObject?, r: Request?): HttpURLConnection {
         val c = URL("https://generativelanguage.googleapis.com/v1beta/$path").openConnection() as HttpURLConnection
@@ -51,7 +52,7 @@ object Gemini {
             .filter { it.startsWith("gemini") && listOf("tts", "image", "embedding", "live", "audio").none { x -> x in it } }
     }
 
-    fun stream(key: String, model: String, history: List<Msg>, think: Int, length: Int, test: Boolean, wishes: String, image: (String) -> String, r: Request, onText: (String) -> Unit) {
+    fun stream(key: String, model: String, history: List<Msg>, think: Int, length: Int, test: Boolean, image: (String) -> String, r: Request, onText: (String) -> Unit) {
         val contents = JSONArray()
         val recent = history.takeLast(40).dropWhile { !it.me }
         val withPhotos = recent.lastOrNull { it.images.isNotEmpty() } // фото шлём только последние, чтобы запрос не разрастался
@@ -61,7 +62,7 @@ object Gemini {
             contents.put(content(if (m.me) "user" else "model", parts))
         }
         val body = JSONObject().put("contents", contents)
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(text(PROMPT + (if (wishes.isBlank() || test) "" else "\nПожелания пользователя: $wishes") + "\n" + if (test)
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(text(PROMPT + "\n" + if (test)
                 "РЕЖИМ ТЕСТА, он важнее правил выше: для одного вопроса ответь только буквой или номером варианта, без объяснений и других слов. Для нескольких: по строке на вопрос, например 1. Б. Если вариантов нет или не читается, напиши только ?"
             else listOf("Отвечай кратко: только главные шаги и ответ.", "Объясняй в меру подробно.", "Объясняй очень подробно, каждый шаг простыми словами.")[length]))))
         val level = listOf("minimal", "low", "medium", "high")[think]

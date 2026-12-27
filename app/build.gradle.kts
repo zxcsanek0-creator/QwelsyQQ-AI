@@ -7,13 +7,11 @@ val minor = System.getenv("VERSION_MINOR")?.toIntOrNull() ?: 0
 android {
     namespace = "com.qwelsy.task"
     compileSdk = 35
-    defaultConfig { applicationId = "com.qwelsy.task"; minSdk = 26; targetSdk = 35; versionCode = minor + 1; versionName = "1.$minor"
-        buildConfigField("String", "REPO", "\"${System.getenv("GITHUB_REPOSITORY") ?: ""}\"")
-    }
+    defaultConfig { applicationId = "com.qwelsy.task"; minSdk = 26; targetSdk = 35; versionCode = minor + 1; versionName = "1.$minor" }
     signingConfigs { getByName("debug") {
         storeFile = file("debug.p12"); storeType = "pkcs12"; storePassword = "android"; keyAlias = "k"; keyPassword = "android"
     } }
-    buildFeatures { compose = true; buildConfig = true }
+    buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
