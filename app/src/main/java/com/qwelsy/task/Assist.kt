@@ -66,7 +66,7 @@ class Recognizer : RecognitionService() {
 }
 
 /** Состояние окошка: общее для системного окна помощника и экрана выбора фото. */
-class AssistState(private val c: Context, private val scope: CoroutineScope) {
+class PanelState(private val c: Context, private val scope: CoroutineScope) {
     private val prefs = c.getSharedPreferences("q", 0)
     private val file = File(c.filesDir, "chats").apply { mkdirs() }.resolve("${System.currentTimeMillis()}.json")
     var messages by mutableStateOf(listOf<Msg>())
@@ -131,7 +131,7 @@ private class Owner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwn
 class AssistSession(context: Context) : VoiceInteractionSession(context) {
     private val owner = Owner()
     private val scope = MainScope()
-    private var state by mutableStateOf<AssistState?>(null)
+    private var state by mutableStateOf<PanelState?>(null)
 
     override fun onCreateContentView(): View {
         owner.registry.currentState = Lifecycle.State.CREATED
@@ -152,7 +152,7 @@ class AssistSession(context: Context) : VoiceInteractionSession(context) {
     }
 
     // выбор фото, камера и голос требуют обычного экрана
-    private fun pick(s: AssistState, what: String) {
+    private fun pick(s: PanelState, what: String) {
         startAssistantActivity(Intent(context, AssistActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
             .putExtra("do", what).putExtra("text", s.input))
         hide()
@@ -161,7 +161,7 @@ class AssistSession(context: Context) : VoiceInteractionSession(context) {
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         File(context.cacheDir, "screen.jpg").delete()
-        state = AssistState(context, scope)
+        state = PanelState(context, scope)
         owner.registry.currentState = Lifecycle.State.RESUMED
     }
 
@@ -257,7 +257,7 @@ class AssistActivity : ComponentActivity() {
         setContent {
             val accent = THEMES[getSharedPreferences("q", 0).getInt("theme", 0)].second
             val scope = rememberCoroutineScope()
-            val state = remember { AssistState(this, scope).also { it.input = intent.getStringExtra("text") ?: "" } }
+            val state = remember { PanelState(this, scope).also { it.input = intent.getStringExtra("text") ?: "" } }
             var error by remember { mutableStateOf("") }
             val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { state.attach(it) }
             val scan = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
@@ -289,7 +289,7 @@ class AssistActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Panel(state: AssistState, accent: Color, close: () -> Unit, gallery: () -> Unit, camera: () -> Unit, mic: () -> Unit) {
+private fun Panel(state: PanelState, accent: Color, close: () -> Unit, gallery: () -> Unit, camera: () -> Unit, mic: () -> Unit) {
     val c = LocalContext.current
     val clip = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
