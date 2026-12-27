@@ -68,6 +68,7 @@ fun SettingsScreen(name: String, theme: Int, effect: Int, font: Int, voice: Int,
     onKey: (String) -> Unit, status: String, onModel: () -> Unit, onFeedback: () -> Unit, back: () -> Unit) {
     var open by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
+    var setup by remember { mutableStateOf(false) }
     fun toggle(id: String) { open = if (open == id) "" else id }
     Surface(Modifier.fillMaxSize(), color = Color(0xFF0C0715), contentColor = Color.White) {
         Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -89,7 +90,8 @@ fun SettingsScreen(name: String, theme: Int, effect: Int, font: Int, voice: Int,
                 val context = androidx.compose.ui.platform.LocalContext.current
                 val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
                 val active = remember(focused) { assistantActive(context) }
-                Item(R.drawable.spark, "Цифровой помощник", if (active) "включён" else "выключен") { assistantSettings(context) }
+                Item(R.drawable.spark, "Цифровой помощник", if (active) "включён" else "выключен") { setup = true }
+                if (setup) AssistantSetup(context) { setup = false }
                 Item(R.drawable.mic, "Язык голоса", VOICES[voice].first) { onVoice((voice + 1) % VOICES.size) }
             }
             Section("Искусственный интеллект") {

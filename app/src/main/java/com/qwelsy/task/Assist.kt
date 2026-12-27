@@ -6,8 +6,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
+import android.os.Build
+import android.os.PowerManager
+import android.view.View
+import android.view.WindowManager
 import android.provider.Settings
 import android.service.voice.VoiceInteractionService
 import android.service.voice.VoiceInteractionSession
@@ -23,7 +25,13 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
-import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.*
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.lifecycle.*
+import androidx.savedstate.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -57,88 +65,25 @@ class Recognizer : RecognitionService() {
     override fun onCancel(callback: Callback?) {}
 }
 
-/** Без своего интерфейса: берёт снимок экрана и открывает окошко. */
-class AssistSession(context: Context) : VoiceInteractionSession(context) {
-    private val handler = Handler(Looper.getMainLooper())
-    private var opened = false
-    private val open = Runnable {
-        if (!opened) {
-            opened = true
-            startAssistantActivity(Intent(context, AssistActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK))
-            hide()
-        }
+/** Состояние окошка: общее для системного окна помощника и экрана выбора фото. */
+class AssistState(private val c: Context, private val scope: CoroutineScope) {
+    private val prefs = c.getSharedPreferences("q", 0)
+    private val file = File(c.filesDir, "chats").apply { mkdirs() }.resolve("${System.currentTimeMillis()}.json")
+    var messages by mutableStateOf(listOf<Msg>())
+    var input by mutableStateOf("")
+    var live by mutableStateOf("")
+    var error by mutableStateOf("")
+    var current by mutableStateOf<Request?>(null)
+    var test by mutableStateOf(prefs.getBoolean("test", false))
+
+    fun toggleTest() { test = !test; prefs.edit().putBoolean("test", test).apply() }
+
+    fun stop() {
+        current?.let { r -> r.stopped = true; thread { r.connection?.disconnect() } }
+        current = null; live = ""
     }
 
-    override fun onPrepareShow(args: Bundle?, showFlags: Int) {
-        super.onPrepareShow(args, showFlags)
-        setUiEnabled(false)
-    }
-
-    override fun onShow(args: Bundle?, showFlags: Int) {
-        super.onShow(args, showFlags)
-        opened = false
-        File(context.cacheDir, "screen.jpg").delete()
-        handler.postDelayed(open, if (showFlags and SHOW_WITH_SCREENSHOT != 0) 1500L else 0L)
-    }
-
-    override fun onHandleScreenshot(screenshot: Bitmap?) {
-        if (opened) return
-        if (screenshot != null) File(context.cacheDir, "screen.jpg").outputStream().use { screenshot.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-        handler.removeCallbacks(open)
-        open.run()
-    }
-}
-
-fun assistantActive(c: Context) = VoiceInteractionService.isActiveService(c, ComponentName(c, AssistService::class.java))
-
-/** Выбрать помощника можно только вручную в настройках телефона. */
-fun assistantSettings(c: Context) {
-    runCatching { c.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) }
-        .onFailure { runCatching { c.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) } }
-}
-
-/** Предложение при первом запуске, показывается один раз. */
-@Composable
-fun AssistantOffer(c: Context) {
-    val prefs = remember { c.getSharedPreferences("q", 0) }
-    var show by remember { mutableStateOf(!prefs.getBoolean("asked", false) && !assistantActive(c)) }
-    if (!show) return
-    fun done() { show = false; prefs.edit().putBoolean("asked", true).apply() }
-    MaterialTheme(darkColorScheme(primary = Color(0xFF8B5CF6), onPrimary = Color.White)) {
-        AlertDialog(onDismissRequest = { done() },
-            title = { Text("QAI как помощник") },
-            text = { Text("Сделать QAI цифровым помощником? Он будет открываться поверх любых приложений. Выберите QAI в пункте «Цифровой помощник» и разрешите использовать снимок экрана.") },
-            confirmButton = { TextButton({ done(); assistantSettings(c) }) { Text("Включить") } },
-            dismissButton = { TextButton({ done() }) { Text("Не сейчас") } })
-    }
-}
-
-class AssistActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
-        super.onCreate(savedInstanceState)
-        setContent {
-            val accent = THEMES[getSharedPreferences("q", 0).getInt("theme", 0)].second
-            MaterialTheme(darkColorScheme(primary = accent, onPrimary = Color.White)) { Panel(this, accent) }
-        }
-    }
-}
-
-@Composable
-private fun Panel(act: ComponentActivity, accent: Color) {
-    val prefs = remember { act.getSharedPreferences("q", 0) }
-    val file = remember { File(act.filesDir, "chats").apply { mkdirs() }.resolve("${System.currentTimeMillis()}.json") }
-    var messages by remember { mutableStateOf(listOf<Msg>()) }
-    var input by remember { mutableStateOf("") }
-    var test by remember { mutableStateOf(prefs.getBoolean("test", false)) }
-    var live by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf("") }
-    var current by remember { mutableStateOf<Request?>(null) }
-    val scope = rememberCoroutineScope()
-    val clip = LocalClipboardManager.current
-    DisposableEffect(Unit) { onDispose { current?.let { r -> r.stopped = true; thread { r.connection?.disconnect() } } } }
-
-    fun send(images: List<String>) {
+    fun send(images: List<String> = emptyList()) {
         if (current != null) return
         val key = Crypto.decrypt(prefs.getString("key", "")!!)
         if (key.isBlank()) { error = "Сначала добавьте API-ключ в приложении QAI."; return }
@@ -148,94 +93,261 @@ private fun Panel(act: ComponentActivity, accent: Color) {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    Gemini.stream(key, prefs.getString("model2", "gemini-3.5-flash-lite")!!, history, prefs.getInt("think", 2), prefs.getInt("length", 1),
-                        prefs.getBoolean("test", false), { Base64.encodeToString(File(it).readBytes(), Base64.NO_WRAP) }, r) { live += it }
+                    Gemini.stream(key, prefs.getString("model2", "gemini-3.5-flash-lite")!!, history, prefs.getInt("think", 2), prefs.getInt("length", 1), test,
+                        { Base64.encodeToString(File(it).readBytes(), Base64.NO_WRAP) }, r) { if (!r.stopped) live += it }
                 }
-                messages = history + Msg(false, live); save(file, messages)
-            } catch (e: Exception) { error = e.message ?: "Нет соединения." }
-            live = ""; current = null
+                if (!r.stopped) { messages = history + Msg(false, live); save(file, messages) }
+            } catch (e: Exception) { if (!r.stopped) error = e.message ?: "Нет соединения." }
+            if (!r.stopped) { live = ""; current = null }
         }
     }
+
     fun attach(uris: List<Uri>) {
         scope.launch {
-            val paths = withContext(Dispatchers.IO) { uris.mapNotNull { import(act, it) } }
+            val paths = withContext(Dispatchers.IO) { uris.mapNotNull { uri -> (c as? android.app.Activity)?.let { import(it, uri) } } }
             if (paths.isNotEmpty()) send(paths)
         }
     }
-    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { attach(it) }
-    val scan = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        attach(GmsDocumentScanningResult.fromActivityResultIntent(result.data)?.pages?.map { it.imageUri }.orEmpty())
-    }
-    fun camera() {
-        val options = GmsDocumentScannerOptions.Builder().setGalleryImportAllowed(false).setPageLimit(10)
-            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG).setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL).build()
-        GmsDocumentScanning.getClient(options).getStartScanIntent(act)
-            .addOnSuccessListener { scan.launch(IntentSenderRequest.Builder(it).build()) }
-            .addOnFailureListener { error = "Сканер не открылся." }
-    }
-    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        result.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { input = (input + " " + it).trim() }
-    }
-    fun listen() {
-        val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, VOICES[prefs.getInt("voice", 0)].second)
-        runCatching { speech.launch(intent) }.onFailure { error = "Голосовой ввод недоступен." }
-    }
+
+    /** Снимок экрана, который система отдала помощнику. */
     fun screen() {
-        val shot = File(act.cacheDir, "screen.jpg")
-        if (shot.exists()) attach(listOf(Uri.fromFile(shot)))
-        else error = "Нет снимка. Разрешите помощнику использовать снимок экрана. Некоторые приложения запрещают снимки."
+        val shot = File(c.cacheDir, "screen.jpg")
+        if (!shot.exists()) { error = "Нет снимка. Разрешите помощнику снимок экрана. Некоторые приложения его запрещают."; return }
+        val copy = File(c.filesDir, "p${System.nanoTime()}.jpg")
+        shot.copyTo(copy); send(listOf(copy.path))
+    }
+}
+
+/** Владелец жизненного цикла для Compose внутри окна помощника. */
+private class Owner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
+    val registry = LifecycleRegistry(this)
+    private val saved = SavedStateRegistryController.create(this).apply { performRestore(null) }
+    override val lifecycle: Lifecycle get() = registry
+    override val savedStateRegistry: SavedStateRegistry get() = saved.savedStateRegistry
+    override val viewModelStore = ViewModelStore()
+}
+
+/** Окошко рисуется прямо в системном окне помощника: ему не мешают запреты на запуск из фона. */
+class AssistSession(context: Context) : VoiceInteractionSession(context) {
+    private val owner = Owner()
+    private val scope = MainScope()
+    private var state by mutableStateOf<AssistState?>(null)
+
+    override fun onCreateContentView(): View {
+        owner.registry.currentState = Lifecycle.State.CREATED
+        window.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        val view = ComposeView(context).apply {
+            setContent {
+                val s = state ?: return@setContent
+                val accent = THEMES[context.getSharedPreferences("q", 0).getInt("theme", 0)].second
+                MaterialTheme(darkColorScheme(primary = accent, onPrimary = Color.White)) {
+                    key(s) { Panel(s, accent, { hide() }, { pick(s, "gallery") }, { pick(s, "camera") }, { pick(s, "mic") }) }
+                }
+            }
+        }
+        for (v in listOfNotNull(view, window.window?.decorView)) {
+            v.setViewTreeLifecycleOwner(owner); v.setViewTreeSavedStateRegistryOwner(owner); v.setViewTreeViewModelStoreOwner(owner)
+        }
+        return view
     }
 
-    val shown = remember { MutableTransitionState(false).apply { targetState = true } }
-    val none = remember { MutableInteractionSource() }
-    // нажатие мимо окошка закрывает его
-    Box(Modifier.fillMaxSize().clickable(none, null) { act.finish() }.safeDrawingPadding().padding(10.dp), Alignment.BottomCenter) {
-        AnimatedVisibility(shown, enter = slideInVertically { it } + fadeIn()) {
-            // как в Gemini: ответ, отдельная кнопка экрана и карточка ввода
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val glass = Color(0xF50C0814)
-                val edge = BorderStroke(1.dp, accent.copy(.45f))
-                if (messages.isNotEmpty() || current != null || error.isNotEmpty()) {
-                    Surface(Modifier.fillMaxWidth().clickable(none, null) {}, shape = RoundedCornerShape(30.dp), color = glass, contentColor = Color.White, border = edge) {
-                        val scroll = rememberScrollState()
-                        LaunchedEffect(scroll.maxValue) { scroll.animateScrollTo(scroll.maxValue) }
-                        Column(Modifier.heightIn(max = 340.dp).verticalScroll(scroll).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            messages.forEach { Bubble(it, accent, typing = true) }
-                            if (current != null) { if (live.isEmpty()) Dots(accent) else Bubble(Msg(false, live), accent, typing = true) }
-                            messages.lastOrNull { !it.me }?.let { answer -> TextButton({ clip.setText(AnnotatedString(answer.text)) }) { Text("Копировать ответ") } }
-                            if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+    // выбор фото, камера и голос требуют обычного экрана
+    private fun pick(s: AssistState, what: String) {
+        startAssistantActivity(Intent(context, AssistActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            .putExtra("do", what).putExtra("text", s.input))
+        hide()
+    }
+
+    override fun onShow(args: Bundle?, showFlags: Int) {
+        super.onShow(args, showFlags)
+        File(context.cacheDir, "screen.jpg").delete()
+        state = AssistState(context, scope)
+        owner.registry.currentState = Lifecycle.State.RESUMED
+    }
+
+    override fun onHandleScreenshot(screenshot: Bitmap?) {
+        if (screenshot != null) File(context.cacheDir, "screen.jpg").outputStream().use { screenshot.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+    }
+
+    override fun onHide() {
+        state?.stop(); state = null
+        owner.registry.currentState = Lifecycle.State.CREATED
+        super.onHide()
+    }
+
+    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+}
+
+fun assistantActive(c: Context) = VoiceInteractionService.isActiveService(c, ComponentName(c, AssistService::class.java))
+
+private class Step(val id: String, val title: String, val done: Boolean?, val intents: List<Intent>)
+
+private fun steps(c: Context): List<Step> {
+    val own = Uri.parse("package:${c.packageName}")
+    val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, own)
+    val list = mutableListOf(
+        Step("role", "Выбрать QAI цифровым помощником", assistantActive(c), listOf(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS), Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))),
+        Step("overlay", "Разрешить показ поверх других приложений", Settings.canDrawOverlays(c), listOf(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, own), details)),
+        Step("battery", "Не ограничивать работу от батареи", c.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName),
+            listOf(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, own), details)),
+        Step("shot", "Разрешить помощнику снимок экрана", null, listOf(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))))
+    if (Build.MANUFACTURER.lowercase() in listOf("xiaomi", "redmi", "poco")) {
+        list += Step("popup", "Xiaomi: всплывающие окна в фоне", null, listOf(Intent("miui.intent.action.APP_PERM_EDITOR")
+            .setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity").putExtra("extra_pkgname", c.packageName), details))
+        list += Step("auto", "Xiaomi: автозапуск", null, listOf(Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"), details))
+    }
+    return list
+}
+
+private fun ready(c: Context) = steps(c).all { it.done ?: c.getSharedPreferences("q", 0).getBoolean("ok_${it.id}", false) }
+
+/** Обязательные настройки помощника; состояние перепроверяется после возврата из настроек. */
+@Composable
+fun AssistantSetup(c: Context, close: () -> Unit) {
+    val prefs = remember { c.getSharedPreferences("q", 0) }
+    val focused = LocalWindowInfo.current.isWindowFocused
+    var tick by remember { mutableStateOf(0) }
+    val list = remember(focused, tick) { steps(c) }
+    val all = remember(focused, tick) { ready(c) }
+    AlertDialog(onDismissRequest = close,
+        title = { Text("Настройка помощника") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                list.forEach { step ->
+                    val ok = step.done ?: remember(tick) { prefs.getBoolean("ok_${step.id}", false) }
+                    Column {
+                        Text((if (ok) "Готово: " else "Нужно: ") + step.title, color = if (ok) Color(0xFF86EFAC) else Color.White)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton({ step.intents.firstOrNull { runCatching { c.startActivity(it) }.isSuccess } }) { Text("Открыть") }
+                            if (step.done == null) {
+                                Checkbox(ok, { prefs.edit().putBoolean("ok_${step.id}", it).apply(); tick++ })
+                                Text("Я включил")
+                            }
                         }
                     }
                 }
-                Surface({ screen() }, shape = RoundedCornerShape(26.dp), color = glass, contentColor = Color.White, border = edge) {
-                    Row(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Icon(painterResource(R.drawable.share), null, Modifier.size(22.dp))
-                        Text("Спросить про экран")
-                    }
-                }
-                Surface(Modifier.fillMaxWidth().clickable(none, null) {}, shape = RoundedCornerShape(34.dp), color = glass, contentColor = Color.White, border = edge) {
-                    Column(Modifier.padding(horizontal = 8.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(Modifier.size(36.dp, 4.dp).background(Color.Gray, RoundedCornerShape(2.dp)))
-                        TextField(input, { input = it }, Modifier.fillMaxWidth(), placeholder = { Text("Спросите QAI") }, maxLines = 4,
-                            colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
-                                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-                                focusedTextColor = Color.White, unfocusedTextColor = Color.White))
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Box {
-                                var menu by remember { mutableStateOf(false) }
-                                IconButton({ menu = true }) { Icon(painterResource(R.drawable.plus), "Добавить") }
-                                DropdownMenu(menu, { menu = false }) {
-                                    DropdownMenuItem({ Text("Фото") }, { menu = false; gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                        leadingIcon = { Icon(painterResource(R.drawable.gallery), null) })
-                                    DropdownMenuItem({ Text("Камера") }, { menu = false; camera() }, leadingIcon = { Icon(painterResource(R.drawable.camera), null) })
-                                }
+            }
+        },
+        confirmButton = { Button(close, enabled = all) { Text("Готово") } },
+        dismissButton = { TextButton(close) { Text("Позже") } })
+}
+
+/** При первом запуске предлагает помощника; пока настройка не закончена, напоминает о ней. */
+@Composable
+fun AssistantOffer(c: Context) {
+    val prefs = remember { c.getSharedPreferences("q", 0) }
+    var asked by remember { mutableStateOf(prefs.getBoolean("asked", false) || assistantActive(c)) }
+    var setup by remember { mutableStateOf((prefs.getBoolean("want", false) || assistantActive(c)) && !ready(c)) }
+    fun answer(yes: Boolean) { asked = true; setup = yes; prefs.edit().putBoolean("asked", true).putBoolean("want", yes).apply() }
+    MaterialTheme(darkColorScheme(primary = Color(0xFF8B5CF6), onPrimary = Color.White)) {
+        if (!asked) AlertDialog(onDismissRequest = { answer(false) },
+            title = { Text("QAI как помощник") },
+            text = { Text("Сделать QAI цифровым помощником? Он будет открываться поверх любых приложений.") },
+            confirmButton = { TextButton({ answer(true) }) { Text("Включить") } },
+            dismissButton = { TextButton({ answer(false) }) { Text("Не сейчас") } })
+        else if (setup) AssistantSetup(c) { setup = false }
+    }
+}
+
+class AssistActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        val todo = if (savedInstanceState == null) intent.getStringExtra("do") else null
+        setContent {
+            val accent = THEMES[getSharedPreferences("q", 0).getInt("theme", 0)].second
+            val scope = rememberCoroutineScope()
+            val state = remember { AssistState(this, scope).also { it.input = intent.getStringExtra("text") ?: "" } }
+            var error by remember { mutableStateOf("") }
+            val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { state.attach(it) }
+            val scan = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+                state.attach(GmsDocumentScanningResult.fromActivityResultIntent(result.data)?.pages?.map { it.imageUri }.orEmpty())
+            }
+            val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+                result.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { state.input = (state.input + " " + it).trim() }
+            }
+            fun pickPhoto() = gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            fun camera() {
+                val options = GmsDocumentScannerOptions.Builder().setGalleryImportAllowed(false).setPageLimit(10)
+                    .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG).setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL).build()
+                GmsDocumentScanning.getClient(options).getStartScanIntent(this)
+                    .addOnSuccessListener { scan.launch(IntentSenderRequest.Builder(it).build()) }
+                    .addOnFailureListener { state.error = "Сканер не открылся." }
+            }
+            fun listen() {
+                val ask = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, VOICES[getSharedPreferences("q", 0).getInt("voice", 0)].second)
+                runCatching { speech.launch(ask) }.onFailure { state.error = "Голосовой ввод недоступен." }
+            }
+            LaunchedEffect(Unit) { when (todo) { "gallery" -> pickPhoto(); "camera" -> camera(); "mic" -> listen() } }
+            MaterialTheme(darkColorScheme(primary = accent, onPrimary = Color.White)) {
+                Panel(state, accent, { finish() }, { pickPhoto() }, { camera() }, { listen() })
+            }
+        }
+    }
+}
+
+@Composable
+private fun Panel(state: AssistState, accent: Color, close: () -> Unit, gallery: () -> Unit, camera: () -> Unit, mic: () -> Unit) {
+    val c = LocalContext.current
+    val clip = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val shown = remember { MutableTransitionState(false).apply { targetState = true } }
+    val none = remember { MutableInteractionSource() }
+    var menu by remember { mutableStateOf(false) }
+    val effect = season(c.getSharedPreferences("q", 0).getInt("season", 0))
+    val snow = rememberSnow(effect == 1)
+    val flow by rememberInfiniteTransition(label = "glow").animateFloat(0f, 1200f, infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Reverse), label = "x")
+    val edge = BorderStroke(2.dp, Brush.linearGradient(listOf(accent, Color(0xFF38BDF8), Color(0xFFF472B6), accent),
+        androidx.compose.ui.geometry.Offset(flow, 0f), androidx.compose.ui.geometry.Offset(flow + 700f, 300f)))
+    val glass = Color(0xF50C0814)
+    // сначала уезжает вниз, потом закрывается
+    fun dismiss() { if (shown.targetState) { shown.targetState = false; scope.launch { delay(260); close() } } }
+    val rise = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = .72f, stiffness = 320f)
+    Box(Modifier.fillMaxSize().clickable(none, null) { dismiss() }) {
+        AnimatedVisibility(shown, enter = fadeIn(), exit = fadeOut()) {
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, accent.copy(.35f))))) { Weather(effect, snow) }
+        }
+        Box(Modifier.fillMaxSize().safeDrawingPadding().padding(10.dp), Alignment.BottomCenter) {
+            AnimatedVisibility(shown, enter = slideInVertically(rise) { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (state.messages.isNotEmpty() || state.current != null || state.error.isNotEmpty()) {
+                        Surface(Modifier.fillMaxWidth().animateContentSize().clickable(none, null) {}, shape = RoundedCornerShape(30.dp), color = glass, contentColor = Color.White, border = edge) {
+                            val scroll = rememberScrollState()
+                            LaunchedEffect(scroll.maxValue) { scroll.animateScrollTo(scroll.maxValue) }
+                            Column(Modifier.heightIn(max = 340.dp).verticalScroll(scroll).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                state.messages.forEach { Bubble(it, accent, typing = true, preview = false) }
+                                if (state.current != null) { if (state.live.isEmpty()) Dots(accent) else Bubble(Msg(false, state.live), accent, typing = true) }
+                                state.messages.lastOrNull { !it.me }?.let { answer -> TextButton({ clip.setText(AnnotatedString(answer.text)) }) { Text("Копировать ответ") } }
+                                if (state.error.isNotEmpty()) Text(state.error, color = MaterialTheme.colorScheme.error)
                             }
-                            FilterChip(test, { test = !test; prefs.edit().putBoolean("test", test).apply() }, { Text("Тест") })
-                            Spacer(Modifier.weight(1f))
-                            IconButton({ listen() }) { Icon(painterResource(R.drawable.mic), "Голосовой ввод") }
-                            FilledIconButton({ send(emptyList()) }, enabled = input.isNotBlank() && current == null) { Icon(painterResource(R.drawable.send), "Отправить") }
+                        }
+                    }
+                    Surface({ state.screen() }, shape = RoundedCornerShape(26.dp), color = glass, contentColor = Color.White, border = edge) {
+                        Row(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(painterResource(R.drawable.share), null, Modifier.size(22.dp))
+                            Text("Спросить про экран")
+                        }
+                    }
+                    Surface(Modifier.fillMaxWidth().clickable(none, null) {}, shape = RoundedCornerShape(34.dp), color = glass, contentColor = Color.White, border = edge) {
+                        Column(Modifier.padding(8.dp).animateContentSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(Modifier.size(36.dp, 4.dp).background(Color.Gray, RoundedCornerShape(2.dp)))
+                            TextField(state.input, { state.input = it }, Modifier.fillMaxWidth(), placeholder = { Text("Спросите QAI") }, maxLines = 4,
+                                colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                                    focusedTextColor = Color.White, unfocusedTextColor = Color.White))
+                            if (menu) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                FilledTonalButton({ menu = false; gallery() }) { Text("Фото") }
+                                FilledTonalButton({ menu = false; camera() }) { Text("Камера") }
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                IconButton({ menu = !menu }) { Icon(painterResource(R.drawable.plus), "Добавить") }
+                                FilterChip(state.test, { state.toggleTest() }, { Text("Тест") })
+                                Spacer(Modifier.weight(1f))
+                                IconButton({ mic() }) { Icon(painterResource(R.drawable.mic), "Голосовой ввод") }
+                                FilledIconButton({ state.send() }, enabled = state.input.isNotBlank() && state.current == null) { Icon(painterResource(R.drawable.send), "Отправить") }
+                            }
                         }
                     }
                 }

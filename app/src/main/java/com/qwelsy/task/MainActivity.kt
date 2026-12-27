@@ -383,7 +383,7 @@ fun Typing(text: String, accent: Color) {
 }
 
 @Composable
-fun Bubble(m: Msg, accent: Color, typing: Boolean = false, last: Boolean = false, retry: (() -> Unit)? = null) {
+fun Bubble(m: Msg, accent: Color, typing: Boolean = false, last: Boolean = false, retry: (() -> Unit)? = null, preview: Boolean = true) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val clip = LocalClipboardManager.current
     var copied by remember(m.text) { mutableStateOf(false) }
@@ -392,7 +392,7 @@ fun Bubble(m: Msg, accent: Color, typing: Boolean = false, last: Boolean = false
         Surface(if (m.me) Modifier.widthIn(max = 290.dp) else Modifier.fillMaxWidth(), contentColor = Color.White,
             color = if (m.me) accent.copy(.28f) else Color.Transparent, shape = RoundedCornerShape(26.dp)) {
             Column(Modifier.padding(horizontal = if (m.me) 18.dp else 4.dp, vertical = if (m.me) 12.dp else 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (m.images.isNotEmpty()) Photos(m.images)
+                if (m.images.isNotEmpty()) { if (preview) Photos(m.images) else Text("Фото: ${m.images.size}", color = Color.LightGray) }
                 val pictures = Regex("<svg[\\s\\S]*?</svg>")
                 fun clean(t: String) = t.replace(Regex("```[a-zA-Z]*"), "").trim()
                 @Composable fun plain(t: String) { if (clean(t).isNotEmpty()) SelectionContainer { Text(clean(t)) } }
