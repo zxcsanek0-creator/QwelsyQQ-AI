@@ -5,7 +5,11 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -75,32 +79,46 @@ class SnowEngine {
         for (i in from..to) { mass += target[i]; target[i] = 0f }
         spin += (x - ballX) / ballR
         ballX = x.coerceIn(left, left + span)
-        ballR = (7 + sqrt(mass) * 4.5f).coerceAtMost(30f) * dp
+        grow()
         ballY = top - ballR
         val part = (x - left) / span
         if (if (fromLeft) part > .85f else part < .15f) complete = true
     }
 
-    fun endRoll() {
-        if (ball != 1) return
-        if (complete && mass >= 2f) ball = 2 else burst()
+    private var onBar = true
+
+    private fun grow() { ballR = ((7 + sqrt(mass) * 4.5f) * dp).coerceAtMost(width * .48f) }
+
+    /** Комок забирает снег под собой и растёт. */
+    private fun absorb(share: Float) {
+        for (i in target.indices) {
+            val x = left + (i + .5f) * span / target.size
+            if (abs(x - ballX) < ballR * .8f) { val t = target[i] * share; target[i] -= t; mass += t }
+        }
+        grow()
     }
 
-    fun grab() { if (ball == 2) ball = 3 }
+    fun endRoll() {
+        if (ball != 1) return
+        if (complete && mass >= 2f) { ball = 4; ballVx = 0f; ballVy = 0f } else burst()
+    }
+
+    /** Взять можно и лежащий, и летящий. */
+    fun grab() { if (ball == 2 || ball == 4) ball = 3 }
 
     fun move(dx: Float, dy: Float) {
         if (ball != 3) return
         ballX = (ballX + dx).coerceIn(ballR, width - ballR); ballY = (ballY + dy).coerceIn(ballR, height - ballR); spin += dx / ballR
+        if (abs(ballY + ballR - top) < 36 * dp) absorb(1f) // катим по строке
     }
 
+    /** Отпустили: летит с той силой, с какой бросили, или просто падает. */
     fun release(vx: Float, vy: Float) {
-        if (ball != 3) return
-        if (hypot(vx, vy) > 350 * dp) { ball = 4; ballVx = vx; ballVy = vy }
-        else { ball = 2; ballX = ballX.coerceIn(left + ballR, left + span - ballR); ballY = top - ballR }
+        if (ball == 3) { ball = 4; ballVx = vx; ballVy = vy }
     }
 
     private fun burst() {
-        repeat(70) {
+        repeat((50 + ballR / dp * 2).toInt().coerceAtMost(220)) {
             val angle = Random.nextFloat() * 6.2832f
             val speed = (60 + Random.nextFloat() * 420) * dp
             chunks += Flake(ballX + cos(angle) * ballR * .5f, ballY + sin(angle) * ballR * .5f, cos(angle) * speed, sin(angle) * speed, (1.5f + Random.nextFloat() * 3.5f) * dp, 0f)
@@ -110,9 +128,28 @@ class SnowEngine {
 
     private fun fly(dt: Float) {
         ballVx += gx * 900 * dp * dt; ballVy += gy * 900 * dp * dt
+        val bottom = ballY + ballR
         ballX += ballVx * dt; ballY += ballVy * dt; spin += ballVx * dt / ballR
-        if (ballX <= ballR || ballX >= width - ballR || ballY <= ballR || ballY >= height - ballR) {
-            ballX = ballX.coerceIn(ballR, width - ballR); ballY = ballY.coerceIn(ballR, height - ballR); burst()
+        val hard = 800 * dp // быстрее этого разбивается о край
+        if (ballX < ballR || ballX > width - ballR) {
+            ballX = ballX.coerceIn(ballR, width - ballR)
+            if (abs(ballVx) > hard) return burst()
+            ballVx *= -.4f
+        }
+        if (ballY < ballR) {
+            ballY = ballR
+            if (abs(ballVy) > hard) return burst()
+            ballVy *= -.4f
+        }
+        val bar = ballVy > 0 && bottom <= top + 2 * dp && ballY + ballR >= top && ballX > left && ballX < left + span
+        if (bar || ballY > height - ballR) {
+            ballY = (if (bar) top else height) - ballR
+            if (ballVy > (if (bar) 1300 * dp else hard)) return burst()
+            if (abs(ballVy) > 120 * dp) { ballVy *= -.3f; ballVx *= .7f }
+            else {
+                ballVy = 0f; ballVx *= 1f - dt * 4 // чуть прокатывается и останавливается
+                if (abs(ballVx) < 20 * dp) { ball = 2; onBar = bar; ballVx = 0f }
+            }
         }
     }
 
@@ -124,7 +161,7 @@ class SnowEngine {
         }
         // сугроб растёт сам, пока телефон не перевёрнут и не лежит набок (на столе и под углом тоже)
         val upright = gy > .2f && abs(gx) < .5f
-        if (upright && span > 0 && ball != 1 && Random.nextFloat() < dt * 14) {
+        if (upright && span > 0 && Random.nextFloat() < dt * 14) {
             val i = Random.nextInt(target.size)
             for (k in i - 2..i + 2) if (k in target.indices) target[k] = minOf(1f, target[k] + .14f / (1 + abs(k - i)))
         }
@@ -138,7 +175,7 @@ class SnowEngine {
             f.x = (f.x + f.vx * dt + width) % width
             f.y += f.vy * dt
             // хлопья ложатся на поле ввода, только когда телефон стоит ровно
-            if (upright && ball != 1 && span > 0 && before < top && f.y >= top && f.x > left && f.x < left + span && Random.nextFloat() < .35f) {
+            if (upright && span > 0 && before < top && f.y >= top && f.x > left && f.x < left + span && Random.nextFloat() < .35f) {
                 val i = ((f.x - left) / span * target.size).toInt().coerceIn(0, target.lastIndex)
                 for (k in i - 2..i + 2) if (k in target.indices) target[k] = minOf(1f, target[k] + .09f / (1 + abs(k - i)))
                 f.y = -f.r
@@ -151,7 +188,11 @@ class SnowEngine {
             c.x += c.vx * dt; c.y += c.vy * dt
         }
         if (ball == 4) fly(dt)
-        if (ball == 2) ballY = top - ballR // лежит на строке ввода и при открытой клавиатуре
+        if (ball == 2) {
+            ballY = (if (onBar) top else height) - ballR
+            if (onBar) absorb((dt * 1.5f).coerceAtMost(1f)) // лежит на строке и растёт от падающего снега
+            if (gy < .2f || abs(gx) > .5f) ball = 4 // наклонили телефон: покатился
+        }
         chunks.removeAll { it.x < -50 || it.x > width + 50 || it.y < -height * .3f || it.y > height + 50 }
         // перевернули или положили набок: снег осыпается
         if (gy < -.3f || abs(gx) > .7f) for (i in target.indices) if (Random.nextFloat() < dt * 5) drop(i, .35f, gx * 80 * dp, gy * 80 * dp)
@@ -253,21 +294,29 @@ fun SnowPile(engine: SnowEngine) {
 fun SnowBall(engine: SnowEngine) {
     Canvas(Modifier.fillMaxSize()) { engine.frame; engine.drawFront(this) }
     engine.frame
-    if (engine.ball == 2 || engine.ball == 3) {
-        val size = with(LocalDensity.current) { (engine.ballR * 2).coerceAtLeast(48.dp.toPx()).toDp() }
+    if (engine.ball in 2..4) {
+        val side = with(LocalDensity.current) { (engine.ballR * 2).coerceAtLeast(80.dp.toPx()).toDp() }
         Box(Modifier.offset {
-            val half = size.toPx() / 2
+            engine.frame // без этого область касания остаётся на старом месте
+            val half = side.toPx() / 2
             IntOffset((engine.ballX - half).roundToInt(), (engine.ballY - half).roundToInt())
-        }.size(size).pointerInput(Unit) {
-            val speed = VelocityTracker()
-            detectDragGestures(
-                onDragStart = { speed.resetTracking(); engine.grab() },
-                onDragEnd = { val v = speed.calculateVelocity(); engine.release(v.x, v.y) },
-                onDragCancel = { engine.release(0f, 0f) }) { change, drag ->
-                change.consume()
-                // координаты считаем от экрана, потому что сама область двигается вместе с комом
-                speed.addPosition(change.uptimeMillis, Offset(engine.ballX + drag.x, engine.ballY + drag.y))
-                engine.move(drag.x, drag.y)
+        }.size(side).pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                down.consume()
+                engine.grab() // ловим сразу, даже на лету
+                val speed = VelocityTracker()
+                var finger = Offset.Zero
+                speed.addPosition(down.uptimeMillis, finger)
+                drag(down.id) { change ->
+                    val delta = change.positionChange()
+                    change.consume()
+                    finger += delta
+                    speed.addPosition(change.uptimeMillis, finger)
+                    engine.move(delta.x, delta.y)
+                }
+                val v = speed.calculateVelocity()
+                engine.release(v.x, v.y)
             }
         })
     }
