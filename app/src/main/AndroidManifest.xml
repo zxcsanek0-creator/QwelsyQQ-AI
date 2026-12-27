@@ -5,5 +5,15 @@
         <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize" android:screenOrientation="portrait">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
+        <activity android:name=".AssistActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity="com.qwelsy.task.assist" android:excludeFromRecents="true" android:screenOrientation="unspecified" android:windowSoftInputMode="adjustResize"/>
+        <service android:name=".AssistService" android:exported="true" android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <meta-data android:name="android.voice_interaction" android:resource="@xml/assist"/>
+            <intent-filter><action android:name="android.service.voice.VoiceInteractionService"/></intent-filter>
+        </service>
+        <service android:name=".AssistSessionService" android:exported="true" android:permission="android.permission.BIND_VOICE_INTERACTION"/>
+        <service android:name=".Recognizer" android:exported="true">
+            <intent-filter><action android:name="android.speech.RecognitionService"/></intent-filter>
+        </service>
     </application>
 </manifest>

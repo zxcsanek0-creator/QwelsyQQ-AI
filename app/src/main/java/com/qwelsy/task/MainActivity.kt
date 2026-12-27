@@ -60,11 +60,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        setContent { App(this) }
+        setContent { App(this); AssistantOffer(this); WhatsNew(this) }
     }
 }
 
-private fun load(f: File): List<Msg> = runCatching {
+fun load(f: File): List<Msg> = runCatching {
     val a = JSONArray(f.readText())
     List(a.length()) { i ->
         val o = a.getJSONObject(i); val p = o.getJSONArray("i")
@@ -74,12 +74,12 @@ private fun load(f: File): List<Msg> = runCatching {
 
 private fun chats(dir: File) = dir.listFiles().orEmpty().sortedByDescending { it.lastModified() }
 
-private fun save(f: File, list: List<Msg>) = f.writeText(JSONArray(list.map {
+fun save(f: File, list: List<Msg>) = f.writeText(JSONArray(list.map {
     JSONObject().put("m", it.me).put("t", it.text).put("i", JSONArray(it.images))
 }).toString())
 
 /** Копирует фото в память приложения, уменьшая большие. */
-private fun import(act: Activity, uri: Uri): String? = runCatching {
+fun import(act: Activity, uri: Uri): String? = runCatching {
     val bytes = act.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
     val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)

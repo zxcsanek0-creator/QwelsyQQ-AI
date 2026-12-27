@@ -86,6 +86,10 @@ fun SettingsScreen(name: String, theme: Int, effect: Int, font: Int, voice: Int,
                 Item(R.drawable.snow, "Эффекты", SEASONS[effect]) { onEffect((effect + 1) % SEASONS.size) }
                 Item(R.drawable.font, "Шрифт", FONTS[font].first) { toggle("face") }
                 if (open == "face") FONTS.forEachIndexed { i, f -> Item(null, "    ${f.first}", end = if (i == font) R.drawable.check else null) { onFont(i) } }
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+                val active = remember(focused) { assistantActive(context) }
+                Item(R.drawable.spark, "Цифровой помощник", if (active) "включён" else "выключен") { assistantSettings(context) }
                 Item(R.drawable.mic, "Язык голоса", VOICES[voice].first) { onVoice((voice + 1) % VOICES.size) }
             }
             Section("Искусственный интеллект") {
