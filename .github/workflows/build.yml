@@ -54,4 +54,7 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v1.$VERSION_MINOR" QAI-*.apk --target "$(git rev-parse HEAD)" --title "QAI 1.$VERSION_MINOR" --generate-notes
+        run: |
+          NOTES=app/src/main/assets/changelog.txt
+          [ -f "$NOTES" ] || { echo "Обновление приложения" > notes.txt; NOTES=notes.txt; }
+          gh release create "v1.$VERSION_MINOR" QAI-*.apk --target "$(git rev-parse HEAD)" --title "QAI 1.$VERSION_MINOR" --notes-file "$NOTES"
