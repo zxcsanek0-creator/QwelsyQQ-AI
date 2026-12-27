@@ -41,6 +41,10 @@ class SnowEngine {
     var left = 0f; var top = 0f; var span = 0f // где лежит сугроб
     var gx = 0f; var gy = 1f // направление «вниз» по датчику
     private var time = 0f
+    private val flakes = mutableListOf<Flake>()
+    private val chunks = mutableListOf<Flake>()
+    private val target = FloatArray(48)
+    val shown = FloatArray(48)
     val balls = mutableListOf<Ball>()
     private var rolling: Ball? = null
     private var nextId = 0
