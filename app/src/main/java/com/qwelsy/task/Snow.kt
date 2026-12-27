@@ -122,6 +122,12 @@ class SnowEngine {
         if (flakes.isEmpty()) repeat(90) {
             flakes += Flake(Random.nextFloat() * width, Random.nextFloat() * height, 0f, 0f, (1f + Random.nextFloat() * 2.2f) * dp, Random.nextFloat() * 6.28f)
         }
+        // сугроб растёт сам, пока телефон не перевёрнут и не лежит набок (на столе и под углом тоже)
+        val upright = gy > .2f && abs(gx) < .5f
+        if (upright && span > 0 && ball != 1 && Random.nextFloat() < dt * 14) {
+            val i = Random.nextInt(target.size)
+            for (k in i - 2..i + 2) if (k in target.indices) target[k] = minOf(1f, target[k] + .14f / (1 + abs(k - i)))
+        }
         val ease = 1f - exp(-dt * 2.5f)
         for (f in flakes) {
             val speed = f.r * 22 // крупные ближе и падают быстрее
@@ -132,7 +138,7 @@ class SnowEngine {
             f.x = (f.x + f.vx * dt + width) % width
             f.y += f.vy * dt
             // хлопья ложатся на поле ввода, только когда телефон стоит ровно
-            if (gy > .7f && span > 0 && before < top && f.y >= top && f.x > left && f.x < left + span && Random.nextFloat() < .35f) {
+            if (upright && ball != 1 && span > 0 && before < top && f.y >= top && f.x > left && f.x < left + span && Random.nextFloat() < .35f) {
                 val i = ((f.x - left) / span * target.size).toInt().coerceIn(0, target.lastIndex)
                 for (k in i - 2..i + 2) if (k in target.indices) target[k] = minOf(1f, target[k] + .09f / (1 + abs(k - i)))
                 f.y = -f.r
@@ -148,9 +154,9 @@ class SnowEngine {
         if (ball == 2) ballY = top - ballR // лежит на строке ввода и при открытой клавиатуре
         chunks.removeAll { it.x < -50 || it.x > width + 50 || it.y < -height * .3f || it.y > height + 50 }
         // перевернули или положили набок: снег осыпается
-        if (gy < .45f && (abs(gx) > .5f || gy < -.3f)) for (i in target.indices) if (Random.nextFloat() < dt * 5) drop(i, .35f, gx * 80 * dp, gy * 80 * dp)
+        if (gy < -.3f || abs(gx) > .7f) for (i in target.indices) if (Random.nextFloat() < dt * 5) drop(i, .35f, gx * 80 * dp, gy * 80 * dp)
         // небольшой наклон: снег медленно сползает в нижнюю сторону
-        val slide = (abs(gx) * dt * 2.5f).coerceAtMost(.3f)
+        val slide = if (abs(gx) < .3f) 0f else (abs(gx) * dt * 2.5f).coerceAtMost(.3f)
         if (slide > .01f) for (n in 0 until target.size - 1) {
             val i = if (gx > 0) target.size - 2 - n else n + 1
             val j = if (gx > 0) i + 1 else i - 1
