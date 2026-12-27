@@ -14,6 +14,7 @@ object Gemini {
     private const val PROMPT = """Ты помощник по учебным заданиям. Отвечай на языке задания или вопроса. Считай внимательно и перепроверяй.
 Для задач по математике, физике, химии оформляй: Дано:, Найти:, Формула:, Решение: (по шагам с пояснением), Ответ:.
 Для тестов назови верный вариант и объясни почему. Если текст на фото не читается, скажи об этом и не выдумывай.
+Если прислали только фото без текста, реши задание на нём.
 Пиши обычным текстом без Markdown и LaTeX (кроме SVG-рисунков).
 Ты умеешь рисовать: приложение само покажет твой SVG. Никогда не говори, что не можешь нарисовать.
 Если нужно что-то нарисовать (чертёж, схему, график, картинку), вставь блок ```svg с полным <svg viewBox="..."> на белом фоне, без скриптов и внешних ссылок."""
@@ -57,8 +58,10 @@ object Gemini {
         val recent = history.takeLast(40).dropWhile { !it.me }
         val withPhotos = recent.lastOrNull { it.images.isNotEmpty() } // фото шлём только последние, чтобы запрос не разрастался
         recent.forEach { m ->
-            val parts = JSONArray().put(text(m.text))
+            val parts = JSONArray()
+            if (m.text.isNotEmpty()) parts.put(text(m.text))
             if (m === withPhotos) m.images.forEach { parts.put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", image(it)))) }
+            if (parts.length() == 0) parts.put(text("(фото)"))
             contents.put(content(if (m.me) "user" else "model", parts))
         }
         val body = JSONObject().put("contents", contents)

@@ -16,6 +16,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 val CARD = Color(0x1FB794FF)
+val FONTS = listOf("Обычный" to "sans-serif", "Лёгкий" to "sans-serif-light", "Узкий" to "sans-serif-condensed", "С засечками" to "serif",
+    "Моно" to "monospace", "Дружелюбный" to "casual", "Рукописный" to "cursive", "Свой (TTF, OTF)" to "")
+val VOICES = listOf("Русский" to "ru-RU", "Українська" to "uk-UA", "English" to "en-US")
 
 fun pretty(model: String) = model.removePrefix("gemini-").split("-").joinToString(" ") { it.replaceFirstChar(Char::uppercase) }
 
@@ -60,8 +63,8 @@ fun ModelSheet(models: List<String>, model: String, think: Int, length: Int, tes
 }
 
 @Composable
-fun SettingsScreen(name: String, theme: Int, snow: Boolean, scale: Float, model: String, hasKey: Boolean, version: String,
-    onName: (String) -> Unit, onTheme: (Int) -> Unit, onSnow: (Boolean) -> Unit, onScale: (Float) -> Unit,
+fun SettingsScreen(name: String, theme: Int, effect: Int, font: Int, voice: Int, scale: Float, model: String, hasKey: Boolean, version: String,
+    onName: (String) -> Unit, onTheme: (Int) -> Unit, onEffect: (Int) -> Unit, onFont: (Int) -> Unit, onVoice: (Int) -> Unit, onScale: (Float) -> Unit,
     onKey: (String) -> Unit, status: String, onModel: () -> Unit, onFeedback: () -> Unit, back: () -> Unit) {
     var open by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
@@ -80,7 +83,10 @@ fun SettingsScreen(name: String, theme: Int, snow: Boolean, scale: Float, model:
                 Item(R.drawable.palette, "Тема", THEMES[theme].first) { onTheme((theme + 1) % THEMES.size) }
                 Item(R.drawable.font, "Размер шрифта", "${(scale * 100).toInt()}%") { toggle("font") }
                 if (open == "font") Slider(scale, onScale, Modifier.padding(horizontal = 16.dp), valueRange = .7f..1.2f)
-                Item(R.drawable.snow, "Снег", if (snow) "вкл" else "выкл", null) { onSnow(!snow) }
+                Item(R.drawable.snow, "Эффекты", SEASONS[effect]) { onEffect((effect + 1) % SEASONS.size) }
+                Item(R.drawable.font, "Шрифт", FONTS[font].first) { toggle("face") }
+                if (open == "face") FONTS.forEachIndexed { i, f -> Item(null, "    ${f.first}", end = if (i == font) R.drawable.check else null) { onFont(i) } }
+                Item(R.drawable.mic, "Язык голоса", VOICES[voice].first) { onVoice((voice + 1) % VOICES.size) }
             }
             Section("Искусственный интеллект") {
                 Item(R.drawable.spark, "Модель", pretty(model), click = onModel)

@@ -108,7 +108,11 @@ fun App(act: Activity) {
         var model by remember { mutableStateOf(prefs.getString("model2", "gemini-3.5-flash-lite")!!) }
         var models by remember { mutableStateOf(listOf("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest")) }
         var name by remember { mutableStateOf(prefs.getString("name", "")!!) }
-        var snow by remember { mutableStateOf(prefs.getBoolean("snow", true)) }
+        var effect by remember { mutableStateOf(prefs.getInt("season", 0)) }
+        var font by remember { mutableStateOf(prefs.getInt("font", 0)) }
+        var fontStamp by remember { mutableStateOf(0) }
+        var voice by remember { mutableStateOf(prefs.getInt("voice", 0)) }
+        val fontFile = remember { File(act.filesDir, "font.ttf") }
         var think by remember { mutableStateOf(prefs.getInt("think", 2)) }
         var length by remember { mutableStateOf(prefs.getInt("length", 1)) }
         var test by remember { mutableStateOf(prefs.getBoolean("test", false)) }
@@ -157,7 +161,7 @@ fun App(act: Activity) {
         fun send() {
             if (key.isBlank()) { error = "Добавьте API-ключ в настройках."; settings = true; return }
             stop()
-            messages = messages + Msg(true, input.trim().ifEmpty { "Реши задание на фото." }, photos)
+            messages = messages + Msg(true, input.trim(), photos)
             save(file, messages); input = ""; photos = emptyList(); request()
         }
         fun openChat(f: File) {
@@ -180,7 +184,35 @@ fun App(act: Activity) {
                 .addOnFailureListener { error = "Сканер не открылся: нужны сервисы Google Play." }
         }
 
-        CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, density.fontScale * scale)) {
+        val family = remember(font, fontStamp) {
+            val face = if (font == FONTS.lastIndex) runCatching { android.graphics.Typeface.createFromFile(fontFile) }.getOrDefault(android.graphics.Typeface.DEFAULT)
+                else android.graphics.Typeface.create(FONTS[font].second, android.graphics.Typeface.NORMAL)
+            androidx.compose.ui.text.font.FontFamily(face)
+        }
+        val pickFont = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) runCatching {
+                val temp = File(act.filesDir, "font.tmp")
+                act.contentResolver.openInputStream(uri)!!.use { src -> temp.outputStream().use { src.copyTo(it) } }
+                android.graphics.Typeface.Builder(temp).build()!!
+                temp.renameTo(fontFile); font = FONTS.lastIndex; fontStamp++; prefs.edit().putInt("font", font).apply()
+            }.onFailure { status = "Не получилось открыть этот шрифт" }
+        }
+        val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val said = result.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (said != null) input = (input + " " + said).trim()
+        }
+        fun listen() {
+            val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, VOICES[voice].second)
+            runCatching { speech.launch(intent) }.onFailure { error = "На телефоне нет голосового ввода (нужно приложение Google)." }
+        }
+        val type = MaterialTheme.typography
+        fun androidx.compose.ui.text.TextStyle.own() = copy(fontFamily = family)
+        MaterialTheme(typography = type.copy(bodyLarge = type.bodyLarge.own(), bodyMedium = type.bodyMedium.own(), bodySmall = type.bodySmall.own(),
+            titleMedium = type.titleMedium.own(), labelLarge = type.labelLarge.own(), labelSmall = type.labelSmall.own())) {
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, density.fontScale * scale),
+            LocalContentColor provides Color(0xFFF8F5FF), LocalTextStyle provides MaterialTheme.typography.bodyLarge) {
         ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !settings, drawerContent = {
             ModalDrawerSheet(Modifier.width(320.dp), drawerContainerColor = Color(0xFF0C0715)) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -196,7 +228,7 @@ fun App(act: Activity) {
                             if (chat.isEmpty() || (query.isNotBlank() && chat.none { it.text.contains(query, true) })) return@mapNotNull null
                             val day = java.time.Instant.ofEpochMilli(f.lastModified()).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
                             val age = java.time.temporal.ChronoUnit.DAYS.between(day, today)
-                            Triple(f, chat.first().text.take(40), if (age <= 0) "Сегодня" else if (age == 1L) "Вчера" else if (age <= 30) "30 дней" else "Раньше")
+                            Triple(f, chat.first().text.take(40).ifBlank { "Фото" }, if (age <= 0) "Сегодня" else if (age == 1L) "Вчера" else if (age <= 30) "30 дней" else "Раньше")
                         }
                     }
                     LazyColumn(Modifier.weight(1f)) {
@@ -224,7 +256,7 @@ fun App(act: Activity) {
             }
         }) {
             Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF05030A), lerp(accent, Color.Black, .68f), Color(0xFF07040E))))) {
-                if (snow) Snow()
+                Weather(season(effect))
                 Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton({ scope.launch { drawer.open() } }) { Icon(painterResource(R.drawable.menu), "Меню") }
@@ -239,7 +271,7 @@ fun App(act: Activity) {
                         else LazyColumn(Modifier.fillMaxSize(), list, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             itemsIndexed(messages) { i, m ->
                                 val last = i == messages.lastIndex && current == null
-                                Bubble(m, accent, last = last, retry = if (last && !m.me) ({ messages = messages.dropLast(1); save(file, messages); request() }) else null)
+                                Box(Modifier.animateItem()) { Bubble(m, accent, last = last, retry = if (last && !m.me) ({ messages = messages.dropLast(1); save(file, messages); request() }) else null) }
                             }
                             if (current != null) item { if (live.isEmpty()) Dots(accent) else Typing(live, accent) }
                         }
@@ -253,10 +285,9 @@ fun App(act: Activity) {
                         if (messages.lastOrNull()?.me == true && current == null) TextButton({ request() }) { Text("Повторить") }
                     }
                     AnimatedVisibility(photos.isNotEmpty()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Фото: ${photos.size} из 10", Modifier.weight(1f)); TextButton({ photos = emptyList() }) { Text("Убрать") }
-                        }
+                        Photos(photos) { gone -> photos = photos - gone }
                     }
+                    if (season(effect) == 1) SnowPile()
                     Surface(shape = RoundedCornerShape(28.dp), color = GLASS, contentColor = Color.White, border = EDGE) {
                         Column(Modifier.padding(6.dp).animateContentSize()) {
                             TextField(input, { input = it }, Modifier.fillMaxWidth(), placeholder = { Text("Напишите сообщение") }, maxLines = 5,
@@ -265,6 +296,7 @@ fun App(act: Activity) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton({ camera() }) { Icon(painterResource(R.drawable.camera), "Камера") }
                                 IconButton({ gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Icon(painterResource(R.drawable.gallery), "Галерея") }
+                                IconButton({ listen() }) { Icon(painterResource(R.drawable.mic), "Голосовой ввод") }
                                 FilterChip(false, { sheet = true }, { Text(pretty(model) + " · " + if (test) "тест" else THINK[think], maxLines = 1) },
                                     Modifier.weight(1f, false), leadingIcon = { Icon(painterResource(R.drawable.spark), null, Modifier.size(16.dp), accent) })
                                 Spacer(Modifier.weight(.01f))
@@ -279,11 +311,13 @@ fun App(act: Activity) {
             }
         }
         AnimatedVisibility(settings, enter = slideInHorizontally { it } + fadeIn(), exit = slideOutHorizontally { it } + fadeOut()) {
-            SettingsScreen(name, theme, snow, scale, model, key.isNotEmpty(),
+            SettingsScreen(name, theme, effect, font, voice, scale, model, key.isNotEmpty(),
                 act.packageManager.getPackageInfo(act.packageName, 0).versionName ?: "",
                 { name = it; prefs.edit().putString("name", it).apply() },
                 { theme = it; prefs.edit().putInt("theme", it).apply() },
-                { snow = it; prefs.edit().putBoolean("snow", it).apply() },
+                { effect = it; prefs.edit().putInt("season", it).apply() },
+                { if (it == FONTS.lastIndex) pickFont.launch(arrayOf("*/*")) else { font = it; prefs.edit().putInt("font", it).apply() } },
+                { voice = it; prefs.edit().putInt("voice", it).apply() },
                 { scale = it; prefs.edit().putFloat("scale", it).apply() },
                 { draft ->
                     status = "Проверяю…"
@@ -306,6 +340,7 @@ fun App(act: Activity) {
             { test = it; prefs.edit().putBoolean("test", it).apply() },
             { sheet = false })
         }
+        }
     }
 }
 
@@ -320,18 +355,6 @@ fun Greeting(name: String, accent: Color) {
         val hello = if (hour in 5..11) "Доброе утро" else if (hour in 12..17) "Добрый день" else if (hour in 18..22) "Добрый вечер" else "Доброй ночи"
         Text(if (name.isBlank()) hello else "$hello, $name", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
         Text("Над чем поработаем?", color = Color.LightGray)
-    }
-}
-
-@Composable
-fun Snow() {
-    val t by rememberInfiniteTransition(label = "snow").animateFloat(0f, 1f, infiniteRepeatable(tween(20000, easing = LinearEasing)), label = "y")
-    Canvas(Modifier.fillMaxSize()) {
-        repeat(40) { i ->
-            val y = (i * .137f + t * (1 + i % 3)) % 1f
-            val sway = kotlin.math.sin((t * 3 + i * .1f) * 6.2832f) * 20f
-            drawCircle(Color.White.copy(.12f + i % 4 * .08f), 3f + i % 4, Offset((i * .618f % 1f) * size.width + sway, y * size.height))
-        }
     }
 }
 
@@ -367,7 +390,7 @@ fun Bubble(m: Msg, accent: Color, typing: Boolean = false, last: Boolean = false
         Surface(if (m.me) Modifier.widthIn(max = 290.dp) else Modifier.fillMaxWidth(), contentColor = Color.White,
             color = if (m.me) accent.copy(.28f) else Color.Transparent, shape = RoundedCornerShape(26.dp)) {
             Column(Modifier.padding(horizontal = if (m.me) 18.dp else 4.dp, vertical = if (m.me) 12.dp else 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (m.images.isNotEmpty()) Text("Фото: ${m.images.size}", fontSize = 12.sp, color = Color.LightGray)
+                if (m.images.isNotEmpty()) Photos(m.images)
                 val pictures = Regex("<svg[\\s\\S]*?</svg>")
                 fun clean(t: String) = t.replace(Regex("```[a-zA-Z]*"), "").trim()
                 @Composable fun plain(t: String) { if (clean(t).isNotEmpty()) SelectionContainer { Text(clean(t)) } }
