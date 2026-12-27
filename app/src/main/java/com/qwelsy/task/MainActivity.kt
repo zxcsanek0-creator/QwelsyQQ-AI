@@ -213,6 +213,7 @@ fun App(act: Activity) {
             titleMedium = type.titleMedium.own(), labelLarge = type.labelLarge.own(), labelSmall = type.labelSmall.own())) {
         CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, density.fontScale * scale),
             LocalContentColor provides Color(0xFFF8F5FF), LocalTextStyle provides MaterialTheme.typography.bodyLarge) {
+        val snow = rememberSnow(season(effect) == 1)
         ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !settings, drawerContent = {
             ModalDrawerSheet(Modifier.width(320.dp), drawerContainerColor = Color(0xFF0C0715)) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -256,7 +257,7 @@ fun App(act: Activity) {
             }
         }) {
             Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF05030A), lerp(accent, Color.Black, .68f), Color(0xFF07040E))))) {
-                Weather(season(effect))
+                Weather(season(effect), snow)
                 Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton({ scope.launch { drawer.open() } }) { Icon(painterResource(R.drawable.menu), "Меню") }
@@ -287,7 +288,7 @@ fun App(act: Activity) {
                     AnimatedVisibility(photos.isNotEmpty()) {
                         Photos(photos) { gone -> photos = photos - gone }
                     }
-                    if (season(effect) == 1) SnowPile()
+                    if (season(effect) == 1) SnowPile(snow)
                     Surface(shape = RoundedCornerShape(28.dp), color = GLASS, contentColor = Color.White, border = EDGE) {
                         Column(Modifier.padding(6.dp).animateContentSize()) {
                             TextField(input, { input = it }, Modifier.fillMaxWidth(), placeholder = { Text("Напишите сообщение") }, maxLines = 5,
@@ -308,6 +309,7 @@ fun App(act: Activity) {
                         }
                     }
                 }
+                if (season(effect) == 1) SnowBall(snow)
             }
         }
         AnimatedVisibility(settings, enter = slideInHorizontally { it } + fadeIn(), exit = slideOutHorizontally { it } + fadeOut()) {
