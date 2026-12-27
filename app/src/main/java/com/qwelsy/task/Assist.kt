@@ -33,6 +33,8 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.*
 import androidx.savedstate.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,6 +79,12 @@ class PanelState(private val c: Context, private val scope: CoroutineScope) {
     var test by mutableStateOf(prefs.getBoolean("test", false))
 
     fun toggleTest() { test = !test; prefs.edit().putBoolean("test", test).apply() }
+
+    /** Сохраняет разговор (и недописанный ответ) перед переходом в приложение. */
+    fun handOff(): String {
+        if (current != null && live.isNotBlank()) save(file, messages + Msg(false, live))
+        return file.name
+    }
 
     fun stop() {
         current?.let { r -> r.stopped = true; thread { r.connection?.disconnect() } }
@@ -135,7 +143,11 @@ class AssistSession(context: Context) : VoiceInteractionSession(context) {
 
     override fun onCreateContentView(): View {
         owner.registry.currentState = Lifecycle.State.CREATED
-        window.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        // окно не двигаем: высоту клавиатуры учитывает только сам интерфейс, иначе отступ получается двойным
+        window.window?.let { w ->
+            if (Build.VERSION.SDK_INT >= 30) { w.setDecorFitsSystemWindows(false); w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING) }
+            else w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
         val view = ComposeView(context).apply {
             setContent {
                 val s = state ?: return@setContent
@@ -303,6 +315,11 @@ private fun Panel(state: PanelState, accent: Color, close: () -> Unit, gallery: 
         androidx.compose.ui.geometry.Offset(flow, 0f), androidx.compose.ui.geometry.Offset(flow + 700f, 300f)))
     val glass = Color(0xF50C0814)
     // сначала уезжает вниз, потом закрывается
+    fun expand() {
+        val chat = state.handOff()
+        val open = Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("chat", chat)
+        runCatching { c.startActivity(open) }.onSuccess { close() }.onFailure { state.error = "Не удалось открыть приложение." }
+    }
     fun dismiss() { if (shown.targetState) { shown.targetState = false; scope.launch { delay(260); close() } } }
     val rise = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = .72f, stiffness = 320f)
     Box(Modifier.fillMaxSize().clickable(none, null) { dismiss() }) {
@@ -313,7 +330,7 @@ private fun Panel(state: PanelState, accent: Color, close: () -> Unit, gallery: 
             AnimatedVisibility(shown, enter = slideInVertically(rise) { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (state.messages.isNotEmpty() || state.current != null || state.error.isNotEmpty()) {
-                        Surface(Modifier.fillMaxWidth().animateContentSize().clickable(none, null) {}, shape = RoundedCornerShape(30.dp), color = glass, contentColor = Color.White, border = edge) {
+                        Surface(Modifier.weight(1f, false).fillMaxWidth().animateContentSize().clickable(none, null) {}, shape = RoundedCornerShape(30.dp), color = glass, contentColor = Color.White, border = edge) {
                             val scroll = rememberScrollState()
                             LaunchedEffect(scroll.maxValue) { scroll.animateScrollTo(scroll.maxValue) }
                             Column(Modifier.heightIn(max = 340.dp).verticalScroll(scroll).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -331,7 +348,10 @@ private fun Panel(state: PanelState, accent: Color, close: () -> Unit, gallery: 
                         }
                     }
                     Surface(Modifier.fillMaxWidth().clickable(none, null) {}, shape = RoundedCornerShape(34.dp), color = glass, contentColor = Color.White, border = edge) {
-                        Column(Modifier.padding(8.dp).animateContentSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        var pulled by remember { mutableStateOf(0f) }
+                        Column(Modifier.pointerInput(Unit) {
+                            detectVerticalDragGestures(onDragStart = { pulled = 0f }, onDragEnd = { if (pulled < -60.dp.toPx()) expand() }) { change, dy -> change.consume(); pulled += dy }
+                        }.padding(8.dp).animateContentSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(Modifier.size(36.dp, 4.dp).background(Color.Gray, RoundedCornerShape(2.dp)))
                             TextField(state.input, { state.input = it }, Modifier.fillMaxWidth(), placeholder = { Text("Спросите QAI") }, maxLines = 4,
                                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,

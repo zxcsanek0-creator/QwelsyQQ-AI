@@ -102,7 +102,11 @@ fun App(act: Activity) {
     MaterialTheme(darkColorScheme(primary = accent, onPrimary = Color.White, secondaryContainer = accent.copy(.45f), surface = Color(0xFF120B22), onSurface = Color(0xFFF8F5FF))) {
         val dir = remember { File(act.filesDir, "chats").apply { mkdirs() } }
         fun newFile() = File(dir, "${System.currentTimeMillis()}.json")
-        var file by remember { mutableStateOf(chats(dir).firstOrNull() ?: newFile()) }
+        var file by remember {
+            // чат, переданный из окошка помощника
+            val passed = act.intent.getStringExtra("chat")?.let { File(dir, File(it).name) }?.takeIf { it.exists() }
+            mutableStateOf(passed ?: chats(dir).firstOrNull() ?: newFile())
+        }
         var messages by remember { mutableStateOf(load(file)) }
         var key by remember { mutableStateOf(Crypto.decrypt(prefs.getString("key", "")!!)) }
         var model by remember { mutableStateOf(prefs.getString("model2", "gemini-3.5-flash-lite")!!) }
